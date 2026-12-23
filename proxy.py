@@ -11,7 +11,7 @@ from pathlib import Path
 from threading import Lock
 from urllib.parse import unquote, urlsplit
 
-from ratings import Ratings, win_chance
+from ratings import Ratings, conservative_rating, win_chance
 
 PORT = 5000
 STREAM_TABLE_NUMBER = 1
@@ -587,6 +587,7 @@ def add_player_info(display, payload):
         {
             "name": name, "rank": stat.get("rank"),
             "won": stat.get("won", 0), "lost": stat.get("lost", 0), "draw": stat.get("draw", 0),
+            "rating": conservative_rating(rating),
             **{k: (rating or {}).get(k) for k in ("rating_rank", "league", "team")},
         } for name, stat, rating in team
     ] for team in teams]

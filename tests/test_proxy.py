@@ -8,7 +8,7 @@ import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import proxy  # noqa: E402
-from ratings import normalize_name, win_chance  # noqa: E402
+from ratings import conservative_rating, normalize_name, win_chance  # noqa: E402
 
 
 def match(match_id, state, courts=None, end=None, winner=None, group="A", round_order=0, entries=("p1", "p2")):
@@ -241,6 +241,10 @@ class PlayerInfoTest(ProxyTest):
         self.assertEqual((p1["rank"], p1["won"], p1["lost"], p1["draw"]), (1, 1, 0, 1))
         self.assertEqual((p3["rank"], p3["won"], p3["lost"], p3["draw"]), (None, 0, 1, 1))
         self.assertIsNone(info["win_chance_a"])
+
+    def test_conservative_rating(self):
+        self.assertEqual(conservative_rating({"mu": 28.08, "sigma": 0.98}), 25.1)
+        self.assertIsNone(conservative_rating(None))
 
     def test_ratings_only_for_registered_players(self):
         rating = {"rating_rank": 3, "mu": 30, "sigma": 1, "league": "Landesliga", "team": "SC"}

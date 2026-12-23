@@ -214,6 +214,7 @@ Additional behavior:
 
 - Tournament rank and win/loss record come from the Kickertool data
 - League, team and rating come from `rating.tablesoccer.rocks`. The ranking is loaded once per tournament, as soon as matches exist
+- The rating shown is the conservative value (mu - 3 sigma) the ranking is sorted by, with the rank in brackets. Negative values are hidden and only the rank is shown
 - Ratings are matched by full name and only for players registered with a federation number
 
 ---

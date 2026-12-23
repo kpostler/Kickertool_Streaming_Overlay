@@ -366,6 +366,13 @@
       return [teamText, ""];
     }
 
+    function ratingText(player) {
+      if (!player.rating_rank) return "";
+      // Negative Werte wirken im Stream unschoen, dann nur den Rang zeigen.
+      if (!(player.rating >= 0)) return `${player.rating_rank}. in Bayern`;
+      return `Rating ${player.rating.toFixed(1).replace(".", ",")} (${player.rating_rank}.)`;
+    }
+
     function infoText(player) {
       if (!player) return "";
       const games = player.won + player.lost + player.draw;
@@ -373,23 +380,29 @@
         player.rank ? `Platz ${player.rank}` : "",
         games ? [player.won, ...(player.draw ? [player.draw] : []), player.lost].join("–") : "",
         player.league || "",
-        player.rating_rank ? `${player.rating_rank}. in Bayern` : "",
+        ratingText(player),
       ].filter(Boolean).join(" · ");
+    }
+
+    // scrollWidth rundet auf ganze Pixel und uebersieht knapp abgeschnittenen Text.
+    function fitsInLine(el) {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return range.getBoundingClientRect().width <= el.getBoundingClientRect().width;
     }
 
     function showPlayerInfo(enabled, players, chanceA, matchOpen) {
       document.body.classList.toggle("with-info", enabled);
-      ["A", "B"].forEach((team, t) => {
-        [0, 1].forEach(i => {
-          const el = document.getElementById(`team${team}Info${i + 1}`);
-          el.textContent = enabled ? infoText(players[t]?.[i]) : "";
-          // Lange Zeilen etwas verkleinern statt abschneiden.
-          for (let size = 17; size >= 13; size--) {
-            el.style.fontSize = `${size}px`;
-            if (el.scrollWidth <= el.clientWidth) break;
-          }
-        });
-      });
+      const lines = ["A", "B"].flatMap((team, t) => [0, 1].map(i => {
+        const el = document.getElementById(`team${team}Info${i + 1}`);
+        el.textContent = enabled ? infoText(players[t]?.[i]) : "";
+        return el;
+      }));
+      // Lange Zeilen verkleinern statt abschneiden, alle vier gleich gross.
+      for (let size = 17; size >= 12; size--) {
+        lines.forEach(el => { el.style.fontSize = `${size}px`; });
+        if (lines.every(fitsInLine)) break;
+      }
 
       // Nach dem Spiel ist die Prognose uninteressant.
       const showChance = enabled && matchOpen && Number.isFinite(chanceA);

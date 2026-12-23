@@ -33,6 +33,11 @@ def win_chance(team_a, team_b):
     return round(50 * (1 + math.erf(difference / math.sqrt(2 * variance))))
 
 
+def conservative_rating(player):
+    """Konservativer Erwartungswert (mu - 3 sigma), nach dem die Rangliste sortiert ist."""
+    return round(player["mu"] - 3 * player["sigma"], 1) if player else None
+
+
 class Ratings:
     """
     Laedt die komplette Rangliste einmal pro Turnier (rund drei Abfragen) im
