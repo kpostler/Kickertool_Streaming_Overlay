@@ -65,38 +65,27 @@ if not exist ".venv\Scripts\python.exe" (
 ".venv\Scripts\python.exe" -m pip --version >nul 2>nul
 if errorlevel 1 goto venv_defekt
 
-echo Installiere oder aktualisiere Abhaengigkeiten...
-".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -r requirements.txt
+rem Pakete nur installieren, wenn sich requirements.txt seit dem letzten Mal geaendert hat.
+fc /b requirements.txt ".venv\installiert.txt" >nul 2>nul
+if not errorlevel 1 goto starten
+
+echo Installiere benoetigte Pakete, das dauert nur beim ersten Mal...
+".venv\Scripts\python.exe" -m pip install -q --disable-pip-version-check -r requirements.txt
 if errorlevel 1 (
   ".venv\Scripts\python.exe" -c "import flask, flask_cors, requests" >nul 2>nul
   if errorlevel 1 (
-    echo Requirements konnten nicht installiert werden. Besteht eine Internetverbindung?
+    echo Pakete konnten nicht installiert werden. Besteht eine Internetverbindung?
     pause
     exit /b 1
   )
   echo Aktualisierung fehlgeschlagen, nutze die bereits installierten Pakete.
+  goto starten
 )
+copy /y requirements.txt ".venv\installiert.txt" >nul
 
-echo Starte Proxy...
-start "Overlay Proxy" /D "%~dp0" cmd /k "".venv\Scripts\python.exe" proxy.py"
-
-timeout /t 2 /nobreak >nul
-
-echo Starte lokalen Webserver ohne Browser-Cache...
-start "Overlay Webserver" /D "%~dp0" cmd /k "".venv\Scripts\python.exe" static_server.py"
-
-timeout /t 2 /nobreak >nul
-
-echo Oeffne Steuerseite...
-start "" "http://127.0.0.1:8000/control.html?ts=%RANDOM%"
-
-echo.
-echo Jetzt kannst du in OBS diese Browser-Quellen verwenden:
-echo   http://127.0.0.1:8000/Overlay.html
-echo   http://127.0.0.1:8000/standings_full.html
-echo   http://127.0.0.1:8000/standings_mini.html
-echo   http://127.0.0.1:8000/bracket_mini.html
-echo.
+:starten
+title Kicker-Overlay
+".venv\Scripts\python.exe" overlay.py
 pause
 exit /b 0
 

@@ -144,6 +144,59 @@
       white-space: nowrap;
     }
 
+    .player-info {
+      display: none;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 17px;
+      font-weight: 400;
+      color: #e6e0c8;
+      margin-bottom: 6px;
+    }
+
+    .player-info:last-child { margin-bottom: 0; }
+
+    /* 440px: fuellt den Boden neben dem Tisch, ohne ihn zu verdecken. */
+    body.with-info .team-box { width: 440px; }
+    body.with-info .player-info:not(:empty) { display: block; }
+
+    /* Flach halten: direkt darueber sind im Kamerabild die Torzaehler. */
+    .chance-box {
+      position: absolute;
+      bottom: 66px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 400px;
+      background: var(--panel);
+      border: 2px solid var(--gold);
+      border-radius: 12px;
+      padding: 5px 12px 7px 12px;
+      box-sizing: border-box;
+      display: none;
+    }
+
+    .chance-text {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 18px;
+      font-weight: 700;
+      margin-bottom: 4px;
+    }
+
+    .chance-text small { font-size: 13px; font-weight: 400; }
+
+    .chance-bar {
+      height: 7px;
+      border-radius: 4px;
+      background: var(--green);
+      overflow: hidden;
+    }
+
+    .chance-bar div { height: 100%; background: var(--red); }
+
     .winner-label {
       position: absolute;
       top: -12px;
@@ -267,7 +320,9 @@
     <div id="teamA" class="team-name">
       <span class="winner-label">Winner</span>
       <span id="teamAPlayer1" class="player-line">Spieler A1</span>
+      <span id="teamAInfo1" class="player-info"></span>
       <span id="teamAPlayer2" class="player-line">Spieler A2</span>
+      <span id="teamAInfo2" class="player-info"></span>
     </div>
   </div>
 
@@ -275,12 +330,19 @@
     <div id="teamB" class="team-name">
       <span class="winner-label">Winner</span>
       <span id="teamBPlayer1" class="player-line">Spieler B1</span>
+      <span id="teamBInfo1" class="player-info"></span>
       <span id="teamBPlayer2" class="player-line">Spieler B2</span>
+      <span id="teamBInfo2" class="player-info"></span>
     </div>
   </div>
 
   <div id="statusBox" class="status-box">Status</div>
   <div id="drawLabel" class="draw-box">Draw</div>
+
+  <div id="chanceBox" class="chance-box">
+    <div class="chance-text"><span id="chanceA"></span><small>Gewinnchance laut Liga-Rating</small><span id="chanceB"></span></div>
+    <div class="chance-bar"><div id="chanceFill"></div></div>
+  </div>
 
   <div id="miniHolder" class="mini-holder">
     <iframe id="miniFrame" src="standings_mini.html"></iframe>
@@ -302,6 +364,41 @@
         return [parts[0] || "—", parts.slice(1).join(" / ") || ""];
       }
       return [teamText, ""];
+    }
+
+    function infoText(player) {
+      if (!player) return "";
+      const games = player.won + player.lost + player.draw;
+      return [
+        player.rank ? `Platz ${player.rank}` : "",
+        games ? [player.won, ...(player.draw ? [player.draw] : []), player.lost].join("–") : "",
+        player.league || "",
+        player.rating_rank ? `${player.rating_rank}. in Bayern` : "",
+      ].filter(Boolean).join(" · ");
+    }
+
+    function showPlayerInfo(enabled, players, chanceA, matchOpen) {
+      document.body.classList.toggle("with-info", enabled);
+      ["A", "B"].forEach((team, t) => {
+        [0, 1].forEach(i => {
+          const el = document.getElementById(`team${team}Info${i + 1}`);
+          el.textContent = enabled ? infoText(players[t]?.[i]) : "";
+          // Lange Zeilen etwas verkleinern statt abschneiden.
+          for (let size = 17; size >= 13; size--) {
+            el.style.fontSize = `${size}px`;
+            if (el.scrollWidth <= el.clientWidth) break;
+          }
+        });
+      });
+
+      // Nach dem Spiel ist die Prognose uninteressant.
+      const showChance = enabled && matchOpen && Number.isFinite(chanceA);
+      document.getElementById("chanceBox").style.display = showChance ? "block" : "none";
+      if (showChance) {
+        setText("chanceA", `${chanceA} %`);
+        setText("chanceB", `${100 - chanceA} %`);
+        document.getElementById("chanceFill").style.width = `${chanceA}%`;
+      }
     }
 
     function clearWinnerDraw() {
@@ -346,6 +443,7 @@
           document.getElementById("teamBoxA").style.display = "none";
           document.getElementById("teamBoxB").style.display = "none";
           document.getElementById("statusBox").style.display = "none";
+          showPlayerInfo(false, []);
           clearWinnerDraw();
           showMiniPanel(false);
           return;
@@ -355,10 +453,14 @@
         let teamB = display.team_b || "—";
 
         let winner = display.winner;
+        let players = display.players || [];
+        let chanceA = display.win_chance_a;
 
         if (state.swapped) {
           [teamA, teamB] = [teamB, teamA];
           if (winner === 0 || winner === 1) winner = 1 - winner;
+          players = [players[1], players[0]];
+          if (Number.isFinite(chanceA)) chanceA = 100 - chanceA;
         }
 
         const [a1, a2] = splitTeam(teamA);
@@ -372,6 +474,8 @@
         document.getElementById("teamBoxA").style.display = "block";
         document.getElementById("teamBoxB").style.display = "block";
         document.getElementById("statusBox").style.display = "block";
+        showPlayerInfo(state.player_info !== false, players, chanceA,
+          ["live", "upcoming"].includes(display.display_state));
 
         clearWinnerDraw();
         resetStatusClasses();
@@ -417,6 +521,7 @@
         document.getElementById("teamBoxA").style.display = "none";
         document.getElementById("teamBoxB").style.display = "none";
         document.getElementById("statusBox").style.display = "none";
+        showPlayerInfo(false, []);
         clearWinnerDraw();
         showMiniPanel(false);
       }

@@ -11,8 +11,15 @@ from pathlib import Path
 from threading import Lock
 from urllib.parse import unquote, urlsplit
 
+from ratings import Ratings, win_chance
+
+PORT = 5000
 STREAM_TABLE_NUMBER = 1
 API_TEMPLATE = "https://api.tournament.io/v1/table_soccer/result/tournaments/{tournament_id}"
+ORGANIZER_PAGE = os.getenv("KICKERTOOL_PAGE", "augsburger_kickerkiste")
+ORGANIZER_URL = f"https://api.tournament.io/v1/table_soccer/result/page/{ORGANIZER_PAGE}"
+TOURNAMENT_LIST_SECONDS = 300
+TOURNAMENT_LIST_LENGTH = 6
 REQUEST_HEADERS = {
     "Accept": "application/json",
     "User-Agent": "Kickertool-Streaming-Overlay/1.0",
@@ -40,7 +47,12 @@ CONFIG_PATH = SAVE_DIR / "config.json"
 app = Flask(__name__)
 CORS(app)
 
-overlay_state = {"swapped": False}
+overlay_state = {"swapped": False, "player_info": True}
+ratings = Ratings(SAVE_DIR / "ratings.json")
+tournament_list = {"items": [], "next_attempt": 0.0, "error": ""}
+tournament_list_lock = Lock()
+# Letzter Abruf durch das Overlay, getrennt nach OBS und normalem Browser.
+overlay_seen = {"obs": None, "browser": None}
 stream_state = {
     "stream_offset_seconds": 0.0,
     "timer_running": False,
@@ -435,7 +447,7 @@ def save_state(tournament_id):
 
 def reset_runtime_state():
     global table1_history
-    overlay_state["swapped"] = False
+    overlay_state.update({"swapped": False, "player_info": True})
     stream_override.update({"match_id": None, "table_match_id": None})
     stream_state["stream_offset_seconds"] = 0.0
     stream_state["timer_running"] = False
@@ -457,6 +469,8 @@ def load_state(tournament_id):
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         overlay_state["swapped"] = bool(data.get("overlay_state", {}).get("swapped", False))
+
+        overlay_state["player_info"] = bool(data.get("overlay_state", {}).get("player_info", True))
 
         saved_stream = data.get("stream_state", {})
         stream_state["stream_offset_seconds"] = float(saved_stream.get("stream_offset_seconds", 0.0) or 0.0)
@@ -514,6 +528,70 @@ def get_payload_cache_status():
             "served_stale": bool(payload_cache.get("served_stale")),
             "last_error": payload_cache.get("last_error", ""),
         }
+
+
+def side_player_ids(side, entry_map):
+    if isinstance(side, list):
+        return [pid for pid in side if pid]
+    entry = entry_map.get(side) or {}
+    if entry.get("type") == "team":
+        return entry.get("players") or []
+    return [side] if side else []
+
+
+def tournament_stats(payload):
+    """Vorrundenplatz und Bilanz (alle Runden) je Spieler."""
+    entry_map = build_map(payload.get("entries"))
+    preliminary_stages = {
+        s["_id"] for s in payload.get("stages") or [] if stage_group_name(s) == "Vorrunde"
+    }
+    stats = {}
+
+    def player(pid):
+        return stats.setdefault(pid, {"rank": None, "won": 0, "lost": 0, "draw": 0})
+
+    for standing in payload.get("standings") or []:
+        if standing.get("stageId") in preliminary_stages and standing.get("matches"):
+            for pid in side_player_ids(standing.get("entryId"), entry_map):
+                player(pid)["rank"] = standing.get("rank")
+
+    for match in payload.get("matches") or []:
+        sides = match.get("entries") or []
+        if get_effective_state(match) != "result" or len(sides) < 2:
+            continue
+        winner, _ = winner_draw_info(match)
+        for index, side in enumerate(sides[:2]):
+            key = "draw" if winner is None else "won" if winner == index else "lost"
+            for pid in side_player_ids(side, entry_map):
+                player(pid)[key] += 1
+    return stats
+
+
+def add_player_info(display, payload):
+    match = next((m for m in payload.get("matches", []) if get_match_id(m) == display.get("match_id")), None)
+    if match is None:
+        return display
+    entry_map = build_map(payload.get("entries"))
+    stats = tournament_stats(payload)
+    teams = []
+    for side in (match.get("entries") or [])[:2]:
+        team = []
+        for pid in side_player_ids(side, entry_map):
+            entry = entry_map.get(pid) or {}
+            # Nur Spieler mit Verbandsnummer; frei eingetippte Namen koennten jemand anderes sein.
+            rating = ratings.find(player_label(entry)) if entry.get("type") == "player" else None
+            team.append((player_label(entry), stats.get(pid) or {}, rating))
+        teams.append(team)
+
+    display["players"] = [[
+        {
+            "name": name, "rank": stat.get("rank"),
+            "won": stat.get("won", 0), "lost": stat.get("lost", 0), "draw": stat.get("draw", 0),
+            **{k: (rating or {}).get(k) for k in ("rating_rank", "league", "team")},
+        } for name, stat, rating in team
+    ] for team in teams]
+    display["win_chance_a"] = win_chance(*[[r for _, _, r in team] for team in teams]) if len(teams) == 2 else None
+    return display
 
 
 class PayloadUnavailable(RuntimeError):
@@ -739,6 +817,10 @@ def display_match(table_number):
 
     if table_number == 1 and match.get("found"):
         register_stream_history(match)
+        overlay_seen["obs" if "OBS/" in request.headers.get("User-Agent", "") else "browser"] = time.monotonic()
+        if payload.get("matches"):
+            ratings.ensure_loaded(current_tournament_id)
+        match = add_player_info(match, payload)
 
     return jsonify(match)
 
@@ -765,6 +847,14 @@ def toggle_swap():
 @app.route("/set_swap/<value>", methods=["GET", "POST"])
 def set_swap(value):
     overlay_state["swapped"] = value.lower() in ["1", "true", "yes", "on"]
+    if current_tournament_id:
+        save_state(current_tournament_id)
+    return jsonify(overlay_state)
+
+
+@app.route("/player_info/<value>", methods=["POST"])
+def set_player_info(value):
+    overlay_state["player_info"] = value.lower() in ["1", "true", "yes", "on"]
     if current_tournament_id:
         save_state(current_tournament_id)
     return jsonify(overlay_state)
@@ -990,6 +1080,65 @@ def clear_stream_override():
     return jsonify({"ok": True, "match_id": None})
 
 
+def load_tournament_list():
+    """Turniere der Vereinsseite, neueste zuerst. Fehler lassen die alte Liste stehen."""
+    with tournament_list_lock:
+        if time.monotonic() < tournament_list["next_attempt"]:
+            return tournament_list["items"]
+        tournament_list["next_attempt"] = time.monotonic() + TOURNAMENT_LIST_SECONDS
+        try:
+            response = requests.get(ORGANIZER_URL, headers=REQUEST_HEADERS, timeout=API_REQUEST_TIMEOUT_SECONDS)
+            response.raise_for_status()
+            items = [t for t in response.json().get("tournaments") or [] if t.get("_id") and t.get("date")]
+            tournament_list["items"] = sorted(items, key=lambda t: t["date"], reverse=True)
+            tournament_list["error"] = ""
+        except (requests.RequestException, ValueError) as exc:
+            tournament_list["error"] = str(exc)
+        return tournament_list["items"]
+
+
+@app.route("/tournaments")
+def tournaments():
+    today = datetime.now().date()
+    items = []
+    for t in load_tournament_list():
+        day = datetime.fromisoformat(t["date"].replace("Z", "+00:00")).astimezone().date()
+        items.append({
+            "id": t["_id"], "name": t.get("name"), "state": t.get("state"), "date": day.isoformat(),
+            "today": day == today, "active": t["_id"] == current_tournament_id,
+        })
+    # Bereits angelegte kuenftige Turniere duerfen das heutige nicht aus der Liste draengen.
+    items.sort(key=lambda t: not t["today"])
+    return jsonify({"items": items[:TOURNAMENT_LIST_LENGTH], "error": tournament_list["error"]})
+
+
+@app.route("/status")
+def status():
+    def seen(kind):
+        return overlay_seen[kind] is not None and time.monotonic() - overlay_seen[kind] < 10
+
+    result = {
+        "tournament": None, "error": "", "table": None, "timer_used": timer_used(),
+        "overlay": "obs" if seen("obs") else "browser" if seen("browser") else None,
+        "ratings_loaded": ratings.tournament_id is not None and ratings.tournament_id == current_tournament_id,
+        "ratings_error": ratings.error, "player_info": overlay_state["player_info"],
+    }
+    try:
+        payload = fetch_payload()
+    except PayloadUnavailable as exc:
+        result["error"] = str(exc)
+        return jsonify(result)
+    cache = get_payload_cache_status()
+    result["tournament"] = {
+        "name": (payload.get("tournaments") or [{}])[0].get("name"),
+        "age_seconds": cache["age_seconds"], "stale": cache["served_stale"],
+    }
+    match = select_display_match(payload, STREAM_TABLE_NUMBER)
+    if match["found"]:
+        result["table"] = {k: match[k] for k in ("display_state", "team_a", "team_b", "source_reason")}
+    return jsonify(result)
+
+
 @app.route("/live_candidates")
 def live_candidates():
     payload = fetch_payload()
@@ -1042,7 +1191,11 @@ def debug_display_match_logic(table_number):
     })
 
 
-if __name__ == "__main__":
+def run():
     load_global_config()
     load_state(current_tournament_id)
-    app.run(host="127.0.0.1", port=5000)
+    app.run(host="127.0.0.1", port=PORT, threaded=True)
+
+
+if __name__ == "__main__":
+    run()

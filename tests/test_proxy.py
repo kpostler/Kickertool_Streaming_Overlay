@@ -8,6 +8,7 @@ import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import proxy  # noqa: E402
+from ratings import normalize_name, win_chance  # noqa: E402
 
 
 def match(match_id, state, courts=None, end=None, winner=None, group="A", round_order=0, entries=("p1", "p2")):
@@ -42,9 +43,10 @@ def response(status=200, body=None, headers=None):
 
 class ProxyTest(unittest.TestCase):
     def setUp(self):
-        patcher = mock.patch.object(proxy, "save_state")
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for target, attribute in ((proxy, "save_state"), (proxy.ratings, "ensure_loaded")):
+            patcher = mock.patch.object(target, attribute)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         proxy.current_tournament_id = "tio:test"
         proxy.clear_payload_cache()
         proxy.reset_runtime_state()
@@ -215,6 +217,48 @@ class ForeignAccessTest(ProxyTest):
             self.status("POST", "/toggle_swap", Sec_Fetch_Site="cross-site", Origin="http://localhost:8000"), 200)
         self.assertEqual(self.status("GET", "/toggle_swap"), 200)
         self.assertEqual(self.status("GET", "/state", Sec_Fetch_Site="cross-site", Origin="null"), 200)
+
+
+class PlayerInfoTest(ProxyTest):
+    def data(self):
+        first = match("m1", "played", ["c1"], "2026-01-01T10:00:00Z", 0, entries=(["p1", "p2"], ["p3", "p4"]))
+        drawn = match("m2", "played", ["c2"], "2026-01-01T11:00:00Z", -1, entries=(["p1", "p3"], ["p2", "p4"]))
+        final = match("m3", "running", entries=("t1", "t2"))
+        data = payload([first, drawn, final], [("c1", "m3", True)])
+        data["stages"].append({"_id": "vr", "name": "Vorrunde", "tournamentMode": "monster_dyp"})
+        data["entries"][0].update(type="player", firstName="Anna", lastName="Beispiel")
+        data["entries"] += [{"_id": "t1", "type": "team", "players": ["p1", "p3"]},
+                            {"_id": "t2", "type": "team", "players": ["p2", "p4"]}]
+        data["standings"] = [{"stageId": "vr", "entryId": "p1", "rank": 1, "matches": 2},
+                             {"stageId": "ko", "entryId": "t1", "rank": 7, "matches": 2}]
+        return data
+
+    def test_stats_follow_players_into_ko_teams(self):
+        data = self.data()
+        with mock.patch.object(proxy.ratings, "players", {}):
+            info = proxy.add_player_info(proxy.select_display_match(data), data)
+        p1, p3 = info["players"][0]
+        self.assertEqual((p1["rank"], p1["won"], p1["lost"], p1["draw"]), (1, 1, 0, 1))
+        self.assertEqual((p3["rank"], p3["won"], p3["lost"], p3["draw"]), (None, 0, 1, 1))
+        self.assertIsNone(info["win_chance_a"])
+
+    def test_ratings_only_for_registered_players(self):
+        rating = {"rating_rank": 3, "mu": 30, "sigma": 1, "league": "Landesliga", "team": "SC"}
+        data = self.data()
+        with mock.patch.object(proxy.ratings, "players", {"anna beispiel": rating, "spieler": rating}):
+            info = proxy.add_player_info(proxy.select_display_match(data), data)
+        self.assertEqual(info["players"][0][0]["league"], "Landesliga")
+        self.assertIsNone(info["players"][0][1]["league"])  # p3 ist nur ein eingetippter Name
+
+    def test_name_matching_and_win_chance(self):
+        self.assertEqual(normalize_name("Jörg Groß"), normalize_name("Gross, Joerg"))
+        self.assertEqual(normalize_name("José"), normalize_name("Jose"))
+        strong, weak = {"mu": 30, "sigma": 1}, {"mu": 20, "sigma": 1}
+        self.assertEqual(win_chance([strong, weak], [weak, strong]), 50)
+        chance = win_chance([strong, strong], [weak, weak])
+        self.assertGreater(chance, 90)
+        self.assertEqual(win_chance([weak, weak], [strong, strong]), 100 - chance)
+        self.assertIsNone(win_chance([strong, None], [weak, weak]))
 
 
 if __name__ == "__main__":

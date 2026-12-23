@@ -29,6 +29,8 @@ project-root/
 ├── standings_mini.html       # Mini standings panel
 ├── standings_full.html       # fullscreen standings panel
 ├── bracket_mini.html         # Mini bracket panel (KO phase)
+├── overlay.py                # Starts backend and webserver in one window
+├── ratings.py                # League data and ratings from rating.tablesoccer.rocks
 ├── proxy.py                  # Backend proxy (API aggregation + logic)
 ├── static_server.py          # Local static webserver without browser cache
 ├── start_overlay.bat         # Windows start script
@@ -103,16 +105,19 @@ This will:
 
 - Detect a working Python interpreter automatically (`python`, `python3`, `py -3`)
 - Create a local virtual environment in `.venv` if needed
-- Install or update `requirements.txt` automatically
-- Start the backend (`proxy.py`)
-- Start the local static webserver (`static_server.py`) without browser cache
-- Automatically open the control interface in your browser
+- Install the packages from `requirements.txt` (only on the first start or after changes)
+- Start backend and webserver in a single window (`overlay.py`)
+- Open the control interface in your browser
+
+Keep the window open during the stream. Starting it twice only opens the control interface again.
 
 ---
 
 ### 3. Configure Tournament
 
-Open your tournament in Kickertool and copy the full URL, e.g.:
+Select the tournament from the list in the control interface. The list shows the tournaments of one Kickertool page, set by the environment variable `KICKERTOOL_PAGE` (default `augsburger_kickerkiste`).
+
+Any other tournament can be selected by its URL, e.g.:
 
 ```
 https://live.kickertool3.de/your_club/tournaments/tio:HBs4AA4Kx90V2/live
@@ -158,6 +163,8 @@ Features:
 - View all currently running matches
 - Manually select match for stream
 - Override automatic table detection
+- Status lamps for tournament, OBS, Table 1 and stream timer
+- Show or hide the player info
 
 Use case:
 
@@ -200,6 +207,14 @@ Additional behavior:
 - Used for stream timeline and debugging
 - Timestamps use the start time from Kickertool, so the polling delay does not matter
 - Matches played before the stream timer was started are left out of the YouTube list, except for the last one (`0:00:00`)
+
+---
+
+### Player info
+
+- Tournament rank and win/loss record come from the Kickertool data
+- League, team and rating come from `rating.tablesoccer.rocks`. The ranking is loaded once per tournament, as soon as matches exist
+- Ratings are matched by full name and only for players registered with a federation number
 
 ---
 
