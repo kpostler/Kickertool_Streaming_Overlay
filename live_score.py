@@ -12,19 +12,34 @@ RETRY_SECONDS = 10
 # Haende verdecken einen Zaehler nur kurz (im Test hoechstens 11 s), erst danach warnen.
 MISSING_SECONDS = 30
 REPLAY_SPEED_PERCENT = 50
-# (Beginn vor dem Ende der Aufnahme, Laenge) in Sekunden. Automatisch endet die Aufnahme kurz nach dem
-# Verschieben des Zaehlers, der Ball fiel in den Testspielen hoechstens 2,5 s davor.
-REPLAY_AUTO = (4.0, 4.0)
+# (Beginn vor dem Ende der Aufnahme, Laenge, davon am Anfang in normalem Tempo) in Sekunden.
+# Automatisch endet die Aufnahme kurz nach dem Verschieben des Zaehlers. In den Testspielen fiel der Ball
+# meist hoechstens 2,5 s davor, einmal 4,5 s.
+REPLAY_AUTO = (6.0, 6.0, 2.5)
 # Beim Knopf auf der Steuerseite kommt die Reaktionszeit dazu.
-REPLAY_BUTTON = (7.0, 5.0)
-# So lange darf es vom ersten Anzeichen bis zum bestaetigten Tor dauern
-CONFIRM_SECONDS = 2.5
+REPLAY_BUTTON = (7.0, 5.0, 0)
+# Bewegt sich am Anfang so lange nichts auf dem Tisch, liegt das Tor zu weit zurueck.
+STILL_SECONDS = 3
+STILL_PERCENT = 1
+# So lange wartet eine vorbereitete Zeitlupe hoechstens, z. B. weil eine Hand den Zaehler verdeckt
+CONFIRM_SECONDS = 10
+# War der Zaehler nach einem Anzeichen laenger verdeckt, gilt erst das naechste Anzeichen
+COVERED_SECONDS = 2
 # Ausschnitt mit dem Tisch (x, y, Breite, Hoehe bei 1920x1080), mit Platz fuer einen verschobenen Tisch
 REPLAY_AREA = (440, 30, 940, 900)
+# So gross erscheint sie im Bild. Groesser zu schreiben kostet nur Zeit.
+REPLAY_SIZE = (470, 450)
+
+
+def moved_percent(before, after):
+    """Anteil des Spielfelds, auf dem sich zwischen zwei kleinen Bildern etwas bewegt hat."""
+    import cv2
+    change = cv2.absdiff(before, after)[24:160, 40:150].max(axis=2)
+    return (change > 40).mean() * 100
 
 
 def cut_clip(path, folder, window=REPLAY_AUTO, in_use=None):
-    """Schneidet den Moment des Tors in Zeitlupe zurecht und gibt (Datei, Sekunden) zurueck.
+    """Schneidet den Moment des Tors in Zeitlupe zurecht und gibt (Datei, Sekunden, Bewegung zu sehen) zurueck.
 
     OBS kann in einer Aufnahme nur grob springen (oft um mehrere Sekunden daneben), deshalb
     bekommt es einen fertigen Clip.
@@ -39,33 +54,41 @@ def cut_clip(path, folder, window=REPLAY_AUTO, in_use=None):
         # Die Aufnahme hat die Ausgabegroesse von OBS, oft 1280x720.
         scale = video.get(cv2.CAP_PROP_FRAME_WIDTH) / 1920
         x, y, width, height = (round(v * scale) for v in REPLAY_AREA)
-        size = REPLAY_AREA[2:]
         # Zwei Namen, weil OBS die zuletzt gezeigte Datei noch geoeffnet hat und sonst haengen bleibt.
         clip = folder / "zeitlupe_a.mp4"
         if in_use and Path(in_use).name == clip.name:
             clip = folder / "zeitlupe_b.mp4"
         slow_fps = fps * REPLAY_SPEED_PERCENT / 100
         folder.mkdir(exist_ok=True)
-        out = cv2.VideoWriter(str(clip), cv2.VideoWriter_fourcc(*"mp4v"), slow_fps, size)
+        out = cv2.VideoWriter(str(clip), cv2.VideoWriter_fourcc(*"mp4v"), slow_fps, REPLAY_SIZE)
         if not out.isOpened():
             raise ObsError("Der Zeitlupen-Clip konnte nicht geschrieben werden.")
-        written = 0
+        written, fast, small, moved = 0, round(window[2] * fps), None, False
         frames = queue.Queue()   # Lesen und Schreiben gleichzeitig, das spart rund ein Drittel der Zeit
 
         def write():
             while (frame := frames.get()) is not None:
-                out.write(frame if scale == 1 else cv2.resize(frame, size))
+                out.write(frame)
 
         writer = threading.Thread(target=write, daemon=True)
         writer.start()
         try:
             video.set(cv2.CAP_PROP_POS_FRAMES, start)
-            for _ in range(round(window[1] * fps)):
-                ok, frame = video.read()
-                if not ok:
+            for number in range(round(window[1] * fps)):
+                if not video.grab():
                     break
-                frames.put(frame[y:y + height, x:x + width].copy())
-                written += 1
+                # Normales Tempo entsteht durch Weglassen von Bildern.
+                keep = number >= fast or number * REPLAY_SPEED_PERCENT % 100 < REPLAY_SPEED_PERCENT
+                check = not moved and number < STILL_SECONDS * fps and number % max(1, round(fps / 6)) == 0
+                if not keep and not check:
+                    continue
+                frame = video.retrieve()[1][y:y + height, x:x + width]
+                if check:
+                    before, small = small, cv2.resize(frame, (188, 180), interpolation=cv2.INTER_AREA)
+                    moved = before is not None and moved_percent(before, small) > STILL_PERCENT
+                if keep:
+                    frames.put(cv2.resize(frame, REPLAY_SIZE))
+                    written += 1
         finally:
             frames.put(None)
             writer.join()
@@ -74,7 +97,7 @@ def cut_clip(path, folder, window=REPLAY_AUTO, in_use=None):
         video.release()
     if not written:
         raise ObsError("Die Wiederholung von OBS ist leer.")
-    return clip.resolve().as_posix(), written / slow_fps
+    return clip.resolve().as_posix(), written / slow_fps, moved
 
 
 def save_replay(obs):
@@ -107,11 +130,9 @@ def replay_item(obs):
         raise ObsError(f'In der OBS-Szene "{scene}" fehlt die Quelle "{REPLAY_SOURCE}". Bitte unten einrichten.') from exc
 
 
-def show_clip(obs, clip, seconds):
+def show_clip(obs, clip, seconds, stop):
     """Spielt den fertigen Clip in der Quelle "Zeitlupe" ab und blendet sie danach wieder aus."""
     scene, item = replay_item(obs)
-    if obs.call("GetSceneItemTransform", sceneName=scene, sceneItemId=item)["sceneItemTransform"]["cropLeft"]:
-        place_replay(obs, scene, item)   # noch fuer das ganze Bild eingerichtet
 
     def visible(on):
         obs.call("SetSceneItemEnabled", sceneName=scene, sceneItemId=item, sceneItemEnabled=on)
@@ -131,16 +152,16 @@ def show_clip(obs, clip, seconds):
         raise ObsError("OBS konnte die Wiederholung nicht laden.")
     visible(True)
     try:
-        time.sleep(max(1, seconds - 0.4))
+        stop.wait(max(1, seconds - 0.4))
     finally:
         visible(False)
 
 
 def place_replay(obs, scene, item):
-    """Rechts oben unter dem Turniernamen, in halber Groesse."""
+    """Rechts oben unter dem Turniernamen."""
     obs.call("SetSceneItemTransform", sceneName=scene, sceneItemId=item, sceneItemTransform={
         "cropLeft": 0, "cropRight": 0, "cropTop": 0, "cropBottom": 0,
-        "positionX": 1430, "positionY": 150, "scaleX": 0.5, "scaleY": 0.5})
+        "positionX": 1430, "positionY": 150, "scaleX": 1, "scaleY": 1})
 
 
 def setup_replay(obs):
@@ -159,9 +180,15 @@ def setup_replay(obs):
 class ReplayJob:
     """Eine Zeitlupe, die schon vorbereitet wird, bevor das Tor bestaetigt ist."""
 
-    def __init__(self, window):
-        self.window, self.started = window, time.monotonic()
-        self.confirmed = threading.Event()
+    def __init__(self, window, started=None):
+        self.window, self.started = window, started or time.monotonic()
+        self.decided, self.stop = threading.Event(), threading.Event()
+        self.show, self.thread = False, None
+
+    def decide(self, show):
+        if not self.decided.is_set():
+            self.show = show
+            self.decided.set()
 
 
 class LiveScore:
@@ -172,7 +199,8 @@ class LiveScore:
             self.recordings = json.loads(self.recordings_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             self.recordings = []
-        self.job = None
+        self.job = self.showing = self.clip = self.sign = self.last_sign = None
+        self.show_lock = threading.Lock()
         self.settings = {"enabled": False, "replay": False, "password": ""}
         try:
             self.settings.update(json.loads(path.read_text(encoding="utf-8")))
@@ -184,7 +212,7 @@ class LiveScore:
         self.set_correction = [0, 0]
         self.error = self.replay_error = ""
         self.seen = {"vorne": None, "hinten": None}
-        self.replay_running = threading.Lock()
+        self.prepare_lock = threading.Lock()
         self.wake = threading.Event()
 
     def start(self):
@@ -205,7 +233,7 @@ class LiveScore:
                 self.match_over = True
             self.match_over = self.match_over or (self.live and not live)
             self.live = live
-            if self.match_over and not self.replay_running.locked():
+            if self.match_over and not self.prepare_lock.locked():
                 self.match_over = False
                 self._delete_recordings()
 
@@ -278,49 +306,75 @@ class LiveScore:
             goal = self.live and any(a is not None and b is not None and b == a + 1
                                      for a, b in zip(before, self.match.goals))
         if self.settings["replay"]:
-            self._follow_goal(hint, goal)
+            self._follow_goal(hint, goal, None in reading.goals)
         return goal
 
-    def _follow_goal(self, hint, goal):
-        job, now = self.job, time.monotonic()
-        waiting = job is not None and not job.confirmed.is_set() and now - job.started <= CONFIRM_SECONDS
-        if goal and waiting:
-            job.confirmed.set()
-        elif hint and not goal and not waiting:
+    def _follow_goal(self, hint, goal, covered):
+        """self.sign ist die Zeit, seit der ein neuer Stand am Zaehler zu sehen ist."""
+        now = time.monotonic()
+        if hint and (self.sign is None or now - self.last_sign > COVERED_SECONDS):
+            self.sign = now
+            self._start(ReplayJob(REPLAY_AUTO, now))
+        elif goal and self.sign is None:   # Zeitlupe wurde gerade erst eingeschaltet
             self._start(ReplayJob(REPLAY_AUTO))
+        if hint:
+            self.last_sign = now
+        if goal:
+            self.job.decide(True)
+            self.sign = None
+        elif not hint and not covered and self.sign is not None:
+            self.job.decide(False)   # Fehlalarm, der alte Stand ist wieder zu sehen
+            self.sign = None
 
     def _start(self, job):
-        if not self.replay_running.acquire(blocking=False):
-            return False
+        if self.job:
+            self.job.decide(False)
         self.job = job
-        threading.Thread(target=self._replay, args=(job,), daemon=True).start()
-        return True
+        job.thread = threading.Thread(target=self._replay, args=(job,), daemon=True)
+        job.thread.start()
 
     def replay(self):
-        """Zeitlupe per Knopf. Laeuft schon eine, passiert nichts."""
+        """Zeitlupe per Knopf. Wird gerade eine vorbereitet, passiert nichts."""
+        if self.prepare_lock.locked():
+            return False
         job = ReplayJob(REPLAY_BUTTON)
-        job.confirmed.set()
-        return self._start(job)
+        job.decide(True)
+        self._start(job)
+        return True
 
     def _replay(self, job):
         obs = None
         try:
-            obs = Obs(self.settings["password"])
-            replay_item(obs)
-            in_use = obs.call("GetInputSettings", inputName=REPLAY_SOURCE)["inputSettings"].get("local_file")
-            recording = save_replay(obs)
-            self.recordings.append(recording)
-            self._remember_recordings()
-            clip, seconds = cut_clip(recording, self.path.parent, job.window, in_use)
-            if job.confirmed.wait(max(0, job.started + CONFIRM_SECONDS - time.monotonic())):
-                show_clip(obs, clip, seconds)
+            with self.prepare_lock:
+                if job.decided.is_set() and not job.show:
+                    return
+                obs = Obs(self.settings["password"])
+                replay_item(obs)
+                in_use = self.clip or obs.call(
+                    "GetInputSettings", inputName=REPLAY_SOURCE)["inputSettings"].get("local_file")
+                begin, *rest = job.window
+                begin += time.monotonic() - job.started   # musste sie warten, liegt das Tor weiter zurueck
+                recording = save_replay(obs)
+                self.recordings.append(recording)
+                self._remember_recordings()
+                clip, seconds, moved = cut_clip(recording, self.path.parent, (begin, *rest), in_use)
+                job.decided.wait(CONFIRM_SECONDS)
+                show = job.show and (moved or job.window is REPLAY_BUTTON)
+                if show:
+                    self.clip = clip
+            # Ab hier darf das naechste Tor vorbereitet werden.
+            if show:
+                if self.showing:
+                    self.showing.stop.set()   # das neue Tor loest die laufende Zeitlupe ab
+                with self.show_lock:
+                    self.showing = job
+                    show_clip(obs, clip, seconds, job.stop)
             self.replay_error = ""
         except (ObsError, KeyError) as exc:
             self.replay_error = str(exc)
         finally:
             if obs:
                 obs.close()
-            self.replay_running.release()
 
     def setup(self):
         obs = Obs(self.settings["password"])
@@ -362,7 +416,7 @@ class LiveScore:
                 except ObsError:
                     self.replay_error = "Bitte in OBS unter Einstellungen > Ausgabe den Wiederholungspuffer aktivieren."
                 try:
-                    if not self.replay_running.locked():   # nach einem Abbruch koennte sie noch zu sehen sein
+                    if not self.show_lock.locked():   # nach einem Abbruch koennte sie noch zu sehen sein
                         scene, item = replay_item(obs)
                         obs.call("SetSceneItemEnabled", sceneName=scene, sceneItemId=item, sceneItemEnabled=False)
                 except ObsError as exc:

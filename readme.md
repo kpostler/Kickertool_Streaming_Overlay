@@ -236,7 +236,7 @@ Both are off by default. They need OBS 28 or newer on the same computer with the
 - If the counters still show old goals when a match is called, the score stays at 0:0 without slow motion until a goal counter is reset to 0. Goals during warm-up are not counted
 - The winning goal of a set is usually not moved on the counter and therefore not shown. Sets come from the set counters
 - If a counter cannot be found for 30 seconds, the score is hidden and the control interface shows a warning
-- After each goal, the last seconds are shown at half speed in the OBS source `Zeitlupe`. The control interface can create this source. The replay buffer files saved for this are deleted after each match, other files in that folder are not touched
+- After each goal, the last seconds are shown at half speed in the OBS source `Zeitlupe`. It starts at normal speed. If a goal is counted so late that the table was already empty, no slow motion is shown. The control interface can create this source. The replay buffer files saved for this are deleted after each match, other files in that folder are not touched
 - The table may stand differently each time: in simulations everything stayed readable up to 6 degrees of rotation and several centimeters of movement. Height, tilt and zoom of the camera must stay the same. Another table or camera angle needs changes in `scoreboard.py`
 
 ---
