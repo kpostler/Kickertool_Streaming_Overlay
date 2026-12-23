@@ -359,6 +359,7 @@
     }
 
     async function resetTimer() {
+      if (!confirm("Stream-Timer wirklich auf 0:00:00 zurücksetzen?")) return;
       await fetch(ENDPOINTS.timerReset, { method: "POST" });
       await refreshState();
     }
@@ -387,6 +388,7 @@
     }
 
     async function resetHistory() {
+      if (!confirm("Matchliste für YouTube wirklich löschen? Das lässt sich nicht rückgängig machen.")) return;
       await fetch(ENDPOINTS.historyReset, { method: "POST" });
       await loadHistory();
     }

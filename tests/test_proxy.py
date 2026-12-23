@@ -1,5 +1,6 @@
 import sys
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -152,6 +153,68 @@ class ApiLoadTest(ProxyTest):
         self.assertEqual(proxy.app.test_client().get("/display_match/1").status_code, 503)
         self.assertEqual(proxy.app.test_client().get("/config").status_code, 200)
         self.get.assert_not_called()
+
+
+class HistoryTest(ProxyTest):
+    def setUp(self):
+        super().setUp()
+        self.now = 1_800_000_000.0
+        patcher = mock.patch.object(proxy, "now_ts", side_effect=lambda: self.now)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def see(self, match_id, started_ago):
+        start = datetime.fromtimestamp(self.now - started_ago, timezone.utc).isoformat().replace("+00:00", "Z")
+        proxy.register_stream_history({
+            "table_number": 1, "display_state": "live", "match_id": match_id, "section_label": "Vorrunde",
+            "round_label": match_id, "team_a": "A", "team_b": "B", "start_time": start,
+        })
+
+    def lines(self):
+        return [line for line in proxy.build_history_text().splitlines() if "vs." in line]
+
+    def start_timer(self):
+        proxy.app.test_client().post("/timer/start")
+
+    def test_polling_delay_is_subtracted(self):
+        self.start_timer()
+        self.now += 600
+        self.see("m", started_ago=14)
+        self.assertEqual(self.lines(), ["0:09:46 m ( A vs. B )"])
+
+    def test_match_selected_late_uses_current_time(self):
+        self.start_timer()
+        self.now += 600
+        self.see("m", started_ago=400)
+        self.assertEqual(self.lines(), ["0:10:00 m ( A vs. B )"])
+
+    def test_only_last_match_before_timer_start_is_listed(self):
+        self.see("m1", 5)
+        self.see("m2", 5)
+        self.assertEqual(len(self.lines()), 2)
+        self.start_timer()
+        self.now += 60
+        self.see("m3", 0)
+        self.assertEqual(self.lines(), ["0:00:00 m2 ( A vs. B )", "0:01:00 m3 ( A vs. B )"])
+
+
+class ForeignAccessTest(ProxyTest):
+    def status(self, method, path, **headers):
+        headers = {k.replace("_", "-"): v for k, v in headers.items()}
+        return proxy.app.test_client().open(path, method=method, headers=headers).status_code
+
+    def test_foreign_sites_cannot_change_anything(self):
+        for method, path in (("POST", "/history/reset"), ("GET", "/history/reset"), ("GET", "/set_swap/true"),
+                             ("GET", "/timer/reset"), ("GET", "/toggle_swap"), ("POST", "/stream_override")):
+            self.assertEqual(self.status(method, path, Sec_Fetch_Site="cross-site", Origin="https://x.example"), 403)
+            self.assertEqual(self.status(method, path, Sec_Fetch_Site="cross-site"), 403)
+
+    def test_own_pages_and_tools_still_work(self):
+        self.assertEqual(self.status("POST", "/toggle_swap", Sec_Fetch_Site="same-site"), 200)
+        self.assertEqual(
+            self.status("POST", "/toggle_swap", Sec_Fetch_Site="cross-site", Origin="http://localhost:8000"), 200)
+        self.assertEqual(self.status("GET", "/toggle_swap"), 200)
+        self.assertEqual(self.status("GET", "/state", Sec_Fetch_Site="cross-site", Origin="null"), 200)
 
 
 if __name__ == "__main__":

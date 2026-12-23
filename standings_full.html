@@ -132,7 +132,7 @@
     }
 
     .col-rank { width: 90px; text-align: center; font-weight: 700; }
-    .col-name { width: auto; text-align: left; font-weight: 700; }
+    .col-name { width: auto; text-align: left; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .col-points, .col-sets, .col-matches { width: 120px; text-align: center; }
 
     .status {
@@ -178,6 +178,7 @@
   <script>
     const DATA_URL = "http://127.0.0.1:5000/data";
     const REFRESH_MS = 5000;
+    const PAGE_MS = 10000;
     const PLACEHOLDER_NAMES = new Set(["Bruce Lee", "Chuck Norris"]);
 
     function buildMap(items) {
@@ -275,6 +276,29 @@
       }).join("");
     }
 
+    // Lange Ranglisten seitenweise durchblaettern, damit unten nichts abgeschnitten wird.
+    function showCurrentPage() {
+      const rows = [...document.querySelectorAll("#standings-body tr")];
+      rows.forEach(row => { row.style.display = ""; });
+
+      const wrap = document.querySelector(".table-wrap");
+      const style = getComputedStyle(wrap);
+      const available = wrap.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)
+        - document.querySelector(".table thead").offsetHeight - document.getElementById("status").offsetHeight;
+      const rowHeight = Math.max(...rows.map(row => row.offsetHeight));
+      const perPage = Math.max(1, Math.floor(available / rowHeight));
+      const count = Math.max(1, Math.ceil(rows.length / perPage));
+      const index = Math.floor(Date.now() / PAGE_MS) % count;
+
+      rows.forEach((row, i) => {
+        row.style.display = Math.floor(i / perPage) === index ? "" : "none";
+      });
+      document.getElementById("status").textContent =
+        (count > 1 ? `Seite ${index + 1}/${count} · ` : "") + lastUpdate;
+    }
+
+    let lastUpdate = "Initialisierung…";
+
     async function updateStandings() {
       try {
         const res = await fetch(DATA_URL, { cache: "no-store" });
@@ -294,16 +318,17 @@
           .map(s => ({ ...s, name: resolveStandingName(s, entryMap) }));
 
         renderStandings(standings);
-        setText("status", `Aktualisiert: ${new Date().toLocaleTimeString("de-DE")}`);
+        lastUpdate = `Aktualisiert: ${new Date().toLocaleTimeString("de-DE")}`;
+        showCurrentPage();
       } catch (err) {
-        document.getElementById("standings-body").innerHTML =
-          `<tr><td colspan="5" style="text-align:center; padding:30px;">Fehler beim Laden der Rangliste</td></tr>`;
-        setText("status", `Fehler: ${err.message}`);
+        // Im Stream lieber den letzten Stand stehen lassen als eine Fehlermeldung zeigen.
+        console.error(err);
       }
     }
 
     updateStandings();
     setInterval(updateStandings, REFRESH_MS);
+    setInterval(showCurrentPage, 1000);
   </script>
 </body>
 </html>

@@ -6,9 +6,10 @@ import requests
 import time
 import json
 import re
+from datetime import datetime
 from pathlib import Path
 from threading import Lock
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 STREAM_TABLE_NUMBER = 1
 API_TEMPLATE = "https://api.tournament.io/v1/table_soccer/result/tournaments/{tournament_id}"
@@ -75,6 +76,28 @@ def current_elapsed_seconds():
     if stream_state.get("timer_running") and stream_state.get("timer_started_at_unix"):
         return int(offset + (now_ts() - float(stream_state["timer_started_at_unix"])))
     return int(offset)
+
+
+def timer_used():
+    return bool(stream_state.get("timer_running") or stream_state.get("stream_offset_seconds"))
+
+
+def match_timestamp_seconds(start_time):
+    """
+    Streamzeit des Spielbeginns. Der Proxy sieht ein neues Match erst beim naechsten
+    API-Abruf; diese Verzoegerung wird anhand der Startzeit aus Kickertool abgezogen.
+    Bei groesserem Abstand (z. B. spaeter manuell gewaehlt) zaehlt der jetzige Moment.
+    """
+    elapsed = current_elapsed_seconds()
+    if not stream_state.get("timer_running"):
+        return elapsed
+    try:
+        delay = now_ts() - datetime.fromisoformat(str(start_time).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return elapsed
+    if not 0 <= delay <= API_POLL_INTERVAL_SECONDS + 15:
+        return elapsed
+    return max(int(stream_state.get("stream_offset_seconds") or 0), int(elapsed - delay))
 
 
 def build_api_url(tournament_id: str) -> str:
@@ -611,7 +634,8 @@ def register_stream_history(display_match):
         "team_b": display_match.get("team_b", "—"),
         "winner": None,
         "draw": False,
-        "timestamp_seconds": current_elapsed_seconds(),
+        "timestamp_seconds": match_timestamp_seconds(display_match.get("start_time")),
+        "before_timer": not timer_used(),
     }
 
     table1_history.append(item)
@@ -624,7 +648,14 @@ def register_stream_history(display_match):
 def build_history_text():
     groups = {"Vorrunde": [], "KO Runde": [], "Sonstiges": []}
 
-    for item in table1_history:
+    # Spiele von vor dem Timerstart sind nicht im Video. Nur das letzte davon kann beim
+    # Start noch gelaufen sein und bleibt als 0:00:00 stehen.
+    items = table1_history
+    if timer_used():
+        before = [item for item in items if item.get("before_timer")]
+        items = before[-1:] + [item for item in items if not item.get("before_timer")]
+
+    for item in items:
         section = item.get("section_label", "Sonstiges")
         if section not in groups:
             groups[section] = []
@@ -644,6 +675,24 @@ def build_history_text():
         parts.append("")
 
     return "\n".join(parts).strip()
+
+
+LOCAL_HOSTS = {"127.0.0.1", "localhost"}
+CHANGING_PATHS = ("/toggle_swap", "/set_swap/", "/timer/", "/history/reset")
+
+
+@app.before_request
+def reject_foreign_changes():
+    """
+    Fremde Webseiten im selben Browser duerfen nichts veraendern. Direkte Aufrufe
+    (Adresszeile, Stream Deck, curl) senden keinen cross-site-Header und gehen weiter.
+    """
+    changing = request.method == "POST" or request.path.startswith(CHANGING_PATHS)
+    if not changing or request.headers.get("Sec-Fetch-Site") != "cross-site":
+        return None
+    if urlsplit(request.headers.get("Origin", "")).hostname in LOCAL_HOSTS:
+        return None
+    return jsonify({"ok": False, "error": "Zugriff von fremder Webseite abgelehnt"}), 403
 
 
 @app.route("/config", methods=["GET"])

@@ -226,14 +226,8 @@
         document.getElementById("footer").textContent =
           `Aktualisiert: ${new Date().toLocaleTimeString("de-DE")}`;
       } catch (err) {
-        document.getElementById("rows").innerHTML = `
-          <div class="row">
-            <div class="rank">!</div>
-            <div class="name">Fehler beim Laden</div>
-            <div class="points">-</div>
-          </div>
-        `;
-        document.getElementById("footer").textContent = `Fehler: ${err.message}`;
+        // Im Stream lieber den letzten Stand stehen lassen als eine Fehlermeldung zeigen.
+        console.error(err);
       }
     }
 

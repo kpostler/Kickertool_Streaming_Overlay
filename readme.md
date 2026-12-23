@@ -198,6 +198,8 @@ Additional behavior:
 - Tracks played matches with timestamps
 - Persists across restarts
 - Used for stream timeline and debugging
+- Timestamps use the start time from Kickertool, so the polling delay does not matter
+- Matches played before the stream timer was started are left out of the YouTube list, except for the last one (`0:00:00`)
 
 ---
 

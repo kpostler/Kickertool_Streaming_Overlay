@@ -257,22 +257,8 @@
         }).join("");
         fitPanel(panel);
       } catch (err) {
-        panel.style.display = "block";
-        document.getElementById("title").textContent = "KO Runde";
-        document.getElementById("subtitle").textContent = "Fehler";
-        document.getElementById("field").textContent = "";
-        sectionsEl.innerHTML = `
-          <div class="section">
-            <div class="section-title">Fehler</div>
-            <div class="row">
-              <div class="teams">
-                <div class="team">Bracket konnte nicht geladen werden</div>
-              </div>
-              <div class="status">-</div>
-            </div>
-          </div>
-        `;
-        document.getElementById("footer").textContent = err.message;
+        // Im Stream lieber den letzten Stand stehen lassen als eine Fehlermeldung zeigen.
+        console.error(err);
       }
     }
 
