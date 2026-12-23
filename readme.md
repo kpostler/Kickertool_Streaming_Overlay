@@ -30,6 +30,9 @@ project-root/
 ├── standings_full.html       # fullscreen standings panel
 ├── bracket_mini.html         # Mini bracket panel (KO phase)
 ├── overlay.py                # Starts backend and webserver in one window
+├── live_score.py             # Live score and slow-motion replay through OBS
+├── scoreboard.py             # Reads the counters at the table from the camera picture
+├── obs.py                    # Small client for the OBS WebSocket server
 ├── ratings.py                # League data and ratings from rating.tablesoccer.rocks
 ├── proxy.py                  # Backend proxy (API aggregation + logic)
 ├── static_server.py          # Local static webserver without browser cache
@@ -78,6 +81,9 @@ flask
 flask-cors
 requests
 python-dotenv
+websocket-client
+numpy
+opencv-python-headless
 ```
 
 ---
@@ -165,6 +171,8 @@ Features:
 - Override automatic table detection
 - Status lamps for tournament, OBS, Table 1 and stream timer
 - Show or hide the player info
+- Turn live score and slow-motion replay on or off, correct sets by hand
+- Warning when the counters cannot be found in the camera picture
 
 Use case:
 
@@ -216,6 +224,20 @@ Additional behavior:
 - League, team and rating come from `rating.tablesoccer.rocks`. The ranking is loaded once per tournament, as soon as matches exist
 - The rating shown is the conservative value (mu - 3 sigma) the ranking is sorted by, with the rank in brackets. Negative values are hidden and only the rank is shown
 - Ratings are matched by full name and only for players registered with a federation number
+
+---
+
+### Live score and slow motion (optional)
+
+Both are off by default. They need OBS 28 or newer on the same computer with the WebSocket server enabled (Tools > WebSocket Server Settings). Enter its password in the control interface. The slow motion also needs the replay buffer to be enabled in the OBS output settings.
+
+- Goals and sets are read from the counters at both ends of the Leonhart table. The backend asks OBS for two pictures per second, the camera stays in OBS as it is
+- A new value counts after about 1 second, so a hand in front of a counter does not change the score
+- If the counters still show old goals when a match is called, the score stays at 0:0 without slow motion until a goal counter is reset to 0. Goals during warm-up are not counted
+- The winning goal of a set is usually not moved on the counter and therefore not shown. Sets come from the set counters
+- If a counter cannot be found for 30 seconds, the score is hidden and the control interface shows a warning
+- After each goal, the last seconds are shown at half speed in the OBS source `Zeitlupe`. The control interface can create this source. The replay buffer files saved for this are deleted after each match, other files in that folder are not touched
+- The table may stand differently each time: in simulations everything stayed readable up to 6 degrees of rotation and several centimeters of movement. Height, tilt and zoom of the camera must stay the same. Another table or camera angle needs changes in `scoreboard.py`
 
 ---
 

@@ -197,6 +197,31 @@
 
     .chance-bar div { height: 100%; background: var(--red); }
 
+    /* Zwischen Teamkasten und Mitte: darueber sind im Kamerabild die Torzaehler. */
+    .score-box {
+      position: absolute;
+      bottom: 10px;
+      width: 92px;
+      height: 104px;
+      background: var(--panel);
+      border: 2px solid var(--gold);
+      border-radius: 18px;
+      box-sizing: border-box;
+      display: none;
+      text-align: center;
+    }
+
+    .score-left { left: 388px; }
+    .score-right { right: 388px; }
+    body.with-info .score-left { left: 468px; }
+    body.with-info .score-right { right: 468px; }
+
+    .score-goals { font-size: 62px; font-weight: 800; line-height: 70px; }
+    .score-sets { font-size: 15px; font-weight: 700; color: var(--gold); text-transform: uppercase; }
+
+    .goal-flash { animation: goal-flash 0.5s ease-in-out 5 alternate; }
+    @keyframes goal-flash { to { background: var(--gold); color: #111; } }
+
     .winner-label {
       position: absolute;
       top: -12px;
@@ -335,6 +360,9 @@
       <span id="teamBInfo2" class="player-info"></span>
     </div>
   </div>
+
+  <div id="scoreA" class="score-box score-left"><div class="score-goals"></div><div class="score-sets"></div></div>
+  <div id="scoreB" class="score-box score-right"><div class="score-goals"></div><div class="score-sets"></div></div>
 
   <div id="statusBox" class="status-box">Status</div>
   <div id="drawLabel" class="draw-box">Draw</div>
@@ -540,6 +568,32 @@
       }
     }
 
+    // Links am Tisch steht links im Bild, der Seitentausch betrifft nur die Namen.
+    async function updateScore() {
+      let score = { visible: false };
+      try {
+        const res = await fetch("http://127.0.0.1:5000/score", { cache: "no-store" });
+        if (res.ok) score = await res.json();
+      } catch (err) { /* ohne Verbindung bleibt der Spielstand ausgeblendet */ }
+
+      ["scoreA", "scoreB"].forEach((id, side) => {
+        const box = document.getElementById(id);
+        const wasVisible = box.style.display === "block";
+        box.style.display = score.visible ? "block" : "none";
+        if (!score.visible) return;
+        const goals = box.querySelector(".score-goals");
+        const scored = wasVisible && score.goals[side] === Number(goals.textContent) + 1;
+        goals.textContent = score.goals[side];
+        box.querySelector(".score-sets").textContent = `Sets ${score.sets[side]}`;
+        if (scored) {
+          box.classList.add("goal-flash");
+          setTimeout(() => box.classList.remove("goal-flash"), 2500);
+        }
+      });
+    }
+
+    updateScore();
+    setInterval(updateScore, 1000);
     updateOverlay();
     setInterval(updateOverlay, REFRESH_MS);
   </script>

@@ -2,3 +2,6 @@ flask
 flask-cors
 requests
 python-dotenv
+websocket-client
+numpy
+opencv-python-headless

@@ -11,6 +11,8 @@ from pathlib import Path
 from threading import Lock
 from urllib.parse import unquote, urlsplit
 
+from live_score import LiveScore
+from obs import ObsError
 from ratings import Ratings, conservative_rating, win_chance
 
 PORT = 5000
@@ -49,6 +51,7 @@ CORS(app)
 
 overlay_state = {"swapped": False, "player_info": True}
 ratings = Ratings(SAVE_DIR / "ratings.json")
+live_score = LiveScore(SAVE_DIR / "spielstand.json")
 tournament_list = {"items": [], "next_attempt": 0.0, "error": ""}
 tournament_list_lock = Lock()
 # Letzter Abruf durch das Overlay, getrennt nach OBS und normalem Browser.
@@ -818,6 +821,7 @@ def display_match(table_number):
 
     if table_number == 1 and match.get("found"):
         register_stream_history(match)
+        live_score.set_match(match.get("match_id"), match.get("display_state") == "live")
         overlay_seen["obs" if "OBS/" in request.headers.get("User-Agent", "") else "browser"] = time.monotonic()
         if payload.get("matches"):
             ratings.ensure_loaded(current_tournament_id)
@@ -1140,6 +1144,43 @@ def status():
     return jsonify(result)
 
 
+@app.route("/score", methods=["GET"])
+def get_score():
+    return jsonify(live_score.status())
+
+
+@app.route("/score/settings", methods=["POST"])
+def set_score_settings():
+    body = request.get_json(silent=True) or {}
+    live_score.configure({
+        **{k: bool(body[k]) for k in ("enabled", "replay") if k in body},
+        **({"password": str(body["password"])} if "password" in body else {}),
+    })
+    return jsonify(live_score.status())
+
+
+@app.route("/score/sets/<int:side>/<action>", methods=["POST"])
+def set_score_sets(side, action):
+    if side not in (0, 1) or action not in ("plus", "minus"):
+        return jsonify({"ok": False}), 404
+    live_score.change_sets(side, 1 if action == "plus" else -1)
+    return jsonify(live_score.status())
+
+
+@app.route("/score/replay", methods=["POST"])
+def score_replay():
+    return jsonify({"ok": live_score.replay()})
+
+
+@app.route("/score/setup_replay", methods=["POST"])
+def score_setup_replay():
+    try:
+        live_score.setup()
+    except (ObsError, KeyError) as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 502
+    return jsonify({"ok": True})
+
+
 @app.route("/live_candidates")
 def live_candidates():
     payload = fetch_payload()
@@ -1195,6 +1236,7 @@ def debug_display_match_logic(table_number):
 def run():
     load_global_config()
     load_state(current_tournament_id)
+    live_score.start()
     app.run(host="127.0.0.1", port=PORT, threaded=True)
 
 

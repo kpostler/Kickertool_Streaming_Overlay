@@ -150,6 +150,11 @@
     .tournament-row.active { border-color: #38b259; }
     .tournament-row button { font-size: 16px; padding: 9px 14px; }
 
+    #cameraWarning {
+      display: none; position: sticky; top: 0; z-index: 5; margin-bottom: 24px; padding: 16px 20px;
+      border-radius: 12px; background: #d64545; font-size: 18px; font-weight: 700; line-height: 1.4;
+    }
+
     details { margin-top: 14px; }
     summary { cursor: pointer; color: #c8c8c8; }
 
@@ -162,6 +167,7 @@
 </head>
 <body>
   <h1>Overlay-Steuerung</h1>
+  <div id="cameraWarning" role="alert"></div>
 
   <div class="panel">
     <h2>Status</h2>
@@ -223,6 +229,36 @@
     </div>
     <div id="playerInfoState" class="status-line">Lade Zustand…</div>
     <div class="small">Turnierbilanz sowie Liga und Rating von rating.tablesoccer.rocks.</div>
+  </div>
+
+  <div class="panel">
+    <h2>Spielstand und Zeitlupe</h2>
+    <div class="button-row">
+      <button id="scoreToggle" class="success" onclick="toggleScore('enabled')">Spielstand einschalten</button>
+      <button id="replayToggle" class="success" onclick="toggleScore('replay')">Zeitlupe nach Toren einschalten</button>
+      <button class="primary" onclick="replayNow()">Zeitlupe jetzt zeigen</button>
+    </div>
+    <div id="scoreState" class="status-line">Lade Zustand…</div>
+    <div class="button-row">
+      <button class="secondary" onclick="changeSets(0, 'plus')">Satz links +</button>
+      <button class="secondary" onclick="changeSets(0, 'minus')">Satz links −</button>
+      <button class="secondary" onclick="changeSets(1, 'plus')">Satz rechts +</button>
+      <button class="secondary" onclick="changeSets(1, 'minus')">Satz rechts −</button>
+    </div>
+    <div id="replayState" class="small"></div>
+    <details>
+      <summary>Einmalig einrichten</summary>
+      <div class="muted">
+        1. In OBS unter <strong>Werkzeuge &gt; WebSocket-Servereinstellungen</strong> den Server aktivieren und das Passwort hier eintragen.
+        <br>2. In OBS unter <strong>Einstellungen &gt; Ausgabe</strong> den Wiederholungspuffer aktivieren, 20 Sekunden reichen.
+        <br>3. „Zeitlupe in OBS anlegen“ klicken. In der aktuellen Szene erscheint die Quelle „Zeitlupe“, die du dort frei verschieben kannst.
+      </div>
+      <input id="obsPassword" type="password" autocomplete="off" placeholder="WebSocket-Passwort aus OBS" />
+      <div class="button-row">
+        <button class="primary" onclick="saveObsPassword()">Passwort speichern</button>
+        <button class="secondary" onclick="setupReplay()">Zeitlupe in OBS anlegen</button>
+      </div>
+    </details>
   </div>
 
   <div class="panel">
@@ -373,6 +409,78 @@
     async function setPlayerInfo(on) {
       await fetch(`${API_BASE}/player_info/${on}`, { method: "POST" });
       await loadStatus();
+    }
+
+    let scoreStatus = {};
+
+    function postScore(path, body = {}) {
+      return fetch(`${API_BASE}/score/${path}`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      });
+    }
+
+    function showCameraWarning(missing) {
+      const box = document.getElementById("cameraWarning");
+      box.style.display = missing.length ? "block" : "none";
+      document.title = missing.length ? "⚠ Zähler nicht erkannt" : "Overlay-Steuerung";
+      if (!missing.length) return;
+      const names = { vorne: "den vorderen Torzähler", hinten: "den hinteren Torzähler" };
+      box.textContent = `⚠ Die Kamera erkennt ${missing.map(m => names[m]).join(" und ")} nicht. `
+        + "Bitte prüfen: Ist in OBS die Szene mit dem Tisch aktiv, sind beide Tischenden ganz im Bild, und verdeckt nichts die Zähler?";
+    }
+
+    async function loadScore() {
+      try {
+        const s = scoreStatus = await (await fetch(`${API_BASE}/score`, { cache: "no-store" })).json();
+        const button = (id, on, name) => {
+          const el = document.getElementById(id);
+          el.textContent = `${name} ${on ? "ausschalten" : "einschalten"}`;
+          el.className = on ? "secondary" : "success";
+        };
+        showCameraWarning(s.missing);
+        button("scoreToggle", s.enabled, "Spielstand");
+        button("replayToggle", s.replay, "Zeitlupe nach Toren");
+        const goals = s.goals.map(g => g ?? "–").join(" : ");
+        document.getElementById("scoreState").textContent =
+          !s.enabled ? "Spielstand ist ausgeschaltet"
+          : s.error ? `Problem: ${s.error}`
+          : s.missing.length ? "Zähler nicht erkannt, der Spielstand ist ausgeblendet"
+          : !s.reading ? "Suche die Zähler…"
+          : s.waiting ? "Spiel beginnt, sobald ein Torzähler auf 0 gestellt wird (bis dahin 0 : 0)"
+          : `Tore ${goals} · Sätze ${s.sets.join(" : ")}${s.visible ? "" : " (wird erst bei einem laufenden Spiel eingeblendet)"}`;
+        document.getElementById("replayState").textContent = s.replay_error ? `Zeitlupe: ${s.replay_error}`
+          : s.replay && !s.enabled ? "Die automatische Zeitlupe braucht den eingeschalteten Spielstand." : "";
+      } catch (err) {
+        showCameraWarning([]);
+        document.getElementById("scoreState").textContent = "Status konnte nicht geladen werden";
+      }
+    }
+
+    async function toggleScore(key) {
+      await postScore("settings", { [key]: !scoreStatus[key] });
+      await loadScore();
+    }
+
+    async function changeSets(side, action) {
+      await postScore(`sets/${side}/${action}`);
+      await loadScore();
+    }
+
+    async function replayNow() {
+      await postScore("replay");
+    }
+
+    async function saveObsPassword() {
+      const input = document.getElementById("obsPassword");
+      await postScore("settings", { password: input.value });
+      input.value = "";
+      input.placeholder = "Passwort gespeichert";
+      await loadScore();
+    }
+
+    async function setupReplay() {
+      const data = await (await postScore("setup_replay")).json();
+      alert(data.ok ? "Die Quelle „Zeitlupe“ ist in der aktuellen OBS-Szene vorhanden." : data.error);
     }
 
     async function loadTournaments() {
@@ -582,6 +690,7 @@
     }
 
     async function init() {
+      await loadScore();
       await loadStatus();
       await loadTournaments();
       await loadConfig();
@@ -595,6 +704,7 @@
     setInterval(loadHistory, 3000);
     setInterval(loadLiveCandidates, 3000);
     setInterval(loadStatus, 3000);
+    setInterval(loadScore, 1500);
     setInterval(loadTournaments, 60000);
   </script>
 </body>
