@@ -152,7 +152,7 @@
     <label for="tournamentInput">Turnier-URL oder Tournament-ID</label>
     <input
       id="tournamentInput"
-      placeholder="z. B. tio:Lo0yC6ACT2k9a oder https://live.kickertool3.de/..."
+      placeholder="z. B. tio:HBs4AA4Kx90V2 oder https://live.kickertool3.de/..."
     />
 
     <div class="button-row">
@@ -207,7 +207,7 @@
     <h2>Manuelle Stream-Auswahl</h2>
 
     <div class="muted">
-      Falls Kickertool bei laufenden Spielen keinen Court mitliefert, kannst du hier das richtige Match für das Overlay manuell erzwingen.
+      Das Overlay folgt automatisch Tisch 1. Hier kannst du ein anderes Match erzwingen. Die Auswahl endet, sobald auf Tisch 1 ein neues Match aufgerufen wird.
     </div>
 
     <div id="overrideState" class="status-line">Kein manueller Override aktiv</div>
@@ -427,6 +427,15 @@
       try {
         const res = await fetch(ENDPOINTS.liveCandidates, { cache: "no-store" });
         const data = await res.json();
+
+        if (!res.ok) {
+          const message = data.error === "Kein Turnier ausgewaehlt"
+            ? "Noch kein Turnier ausgewählt. Bitte oben den Turnierlink einfügen und übernehmen."
+            : `Turnierdaten nicht verfügbar: ${data.error || res.status}`;
+          box.innerHTML = `<div class="candidate-item"><div class="candidate-main">${escapeHtml(message)}</div></div>`;
+          return;
+        }
+
         updateOverrideState(data.override_match_id || null);
 
         if (!data.items || !data.items.length) {
@@ -440,7 +449,7 @@
           const teams = `${escapeHtml(item.team_a || "—")} vs. ${escapeHtml(item.team_b || "—")}`;
           const courts = item.court_labels && item.court_labels.length
             ? escapeHtml(item.court_labels.join(", "))
-            : 'Kein Court in API';
+            : 'Kein Tisch zugewiesen';
           const active = item.is_override ? '<div class="active-override">Aktuell erzwungen</div>' : '';
           return `
             <div class="candidate-item">

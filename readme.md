@@ -115,7 +115,7 @@ This will:
 Open your tournament in Kickertool and copy the full URL, e.g.:
 
 ```
-https://live.kickertool3.de/tournament/abcdef123456
+https://live.kickertool3.de/your_club/tournaments/tio:HBs4AA4Kx90V2/live
 ```
 
 Paste this link into the control interface (`control.html`).
@@ -173,14 +173,14 @@ Use case:
 Priority order:
 
 1. Manual override (if active)
-2. Match assigned to Table 1
-3. Stable live slot assignment for Table 1
-4. Fallback: last valid result / history for the stream table
+2. Match currently assigned to Table 1 in Kickertool
+3. Last result played on Table 1
 
 Additional behavior:
 
-- After a match on Table 1 has ended, the overlay does not automatically jump to another live match from a different table.
-- It keeps the Table 1 context until a new match is actually assigned to Table 1 again.
+- For running matches, Kickertool only provides the table in the `activeMatches` list. `match.courts` is filled after the match has ended.
+- While Table 1 is free, its last result stays visible. Matches from other tables are never shown automatically.
+- A manual override ends automatically as soon as a new match is called on Table 1.
 
 ---
 
@@ -206,6 +206,10 @@ Additional behavior:
 - The backend fetches tournament data from `https://api.tournament.io/v1/table_soccer/result/tournaments/{tournament_id}`
 - Browser pages may refresh more often locally, but the proxy only calls the external Tournament API at most once every `15` seconds by default
 - The last successful API payload is cached in the proxy
+- Requests are conditional (`ETag`), so unchanged data is not transferred again
+- Finished tournaments are only checked every 5 minutes
+- After errors the proxy waits longer with each failed attempt (up to 5 minutes, or longer if the API sends `Retry-After`)
+- Without an open overlay or control page, no API requests are made
 - If the API temporarily returns bad responses, times out or is unavailable, the proxy keeps serving the last valid payload when available
 
 The polling interval can be adjusted via `TOURNAMENT_API_POLL_INTERVAL`.
@@ -228,11 +232,17 @@ If you change the port in `proxy.py`, you must also update the URLs in OBS and y
 
 ---
 
+## Tests
+
+```
+.venv\Scripts\python.exe -m unittest discover tests
+```
+
+---
+
 ## Known Issues
 
-- Table 1 is not always correctly detected
-- After a match ends, the overlay may temporarily display a result from the wrong round or table
-
+- The tournament endpoint used by the proxy is not part of the documented [Tournament.app API](https://tournament.app/manual/api/) and may change or be restricted
 
 ## License
 

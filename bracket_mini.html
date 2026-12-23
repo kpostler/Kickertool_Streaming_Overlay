@@ -33,6 +33,7 @@
       right: 0;
       top: 0;
       width: 430px;
+      box-sizing: border-box;
       background: var(--panel);
       border: 2px solid var(--gold);
       border-radius: 20px;
@@ -40,6 +41,7 @@
       overflow: hidden;
       backdrop-filter: blur(6px);
       display: none;
+      transform-origin: top right;
     }
 
     .top-accent {
@@ -159,6 +161,31 @@
   <script>
     const API_URL = "http://127.0.0.1:5000/bracket_mini";
     const REFRESH_MS = 3000;
+    const MATCHES_PER_PAGE = 5;
+    const PAGE_MS = 9000;
+
+    // Grosse KO-Runden seitenweise durchblaettern, damit nichts abgeschnitten wird.
+    function currentPage(sections) {
+      const all = sections.flatMap(section =>
+        (section.matches || []).map(match => ({ label: section.round_label, match })));
+      const count = Math.max(1, Math.ceil(all.length / MATCHES_PER_PAGE));
+      const index = Math.floor(Date.now() / PAGE_MS) % count;
+      const visible = [];
+      for (const { label, match } of all.slice(index * MATCHES_PER_PAGE, (index + 1) * MATCHES_PER_PAGE)) {
+        if (!visible.length || visible[visible.length - 1].round_label !== label) {
+          visible.push({ round_label: label, matches: [] });
+        }
+        visible[visible.length - 1].matches.push(match);
+      }
+      return { sections: visible, index, count };
+    }
+
+    // Reserve fuer umbrechende lange Namen.
+    function fitPanel(panel) {
+      panel.style.transform = "";
+      const scale = Math.min(1, window.innerHeight / panel.offsetHeight);
+      if (scale < 1) panel.style.transform = `scale(${scale})`;
+    }
 
     function escapeHtml(str) {
       return String(str ?? "")
@@ -201,10 +228,12 @@
         document.getElementById("subtitle").textContent =
           (data.sections || []).map(s => s.round_label).join(" + ") || "Aktuelle KO-Runde";
         document.getElementById("field").textContent = data.field_label || "";
+        const page = currentPage(data.sections || []);
         document.getElementById("footer").textContent =
+          (page.count > 1 ? `Seite ${page.index + 1}/${page.count} · ` : "") +
           `Aktualisiert: ${new Date().toLocaleTimeString("de-DE")}`;
 
-        sectionsEl.innerHTML = (data.sections || []).map(section => {
+        sectionsEl.innerHTML = page.sections.map(section => {
           const rows = (section.matches || []).map(match => {
             const teamAWinner = match.winner === 0;
             const teamBWinner = match.winner === 1;
@@ -226,6 +255,7 @@
             </div>
           `;
         }).join("");
+        fitPanel(panel);
       } catch (err) {
         panel.style.display = "block";
         document.getElementById("title").textContent = "KO Runde";

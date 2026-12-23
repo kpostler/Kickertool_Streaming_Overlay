@@ -7,8 +7,8 @@ import time
 import json
 import re
 from pathlib import Path
-from copy import deepcopy
 from threading import Lock
+from urllib.parse import unquote
 
 STREAM_TABLE_NUMBER = 1
 API_TEMPLATE = "https://api.tournament.io/v1/table_soccer/result/tournaments/{tournament_id}"
@@ -27,11 +27,14 @@ try:
 except ValueError:
     API_POLL_INTERVAL_SECONDS = 15
 
+# Beendete Turniere aendern sich kaum noch und werden nur selten abgefragt.
+FINISHED_POLL_INTERVAL_SECONDS = 300
+# Obergrenze fuer die Wartezeit nach Fehlern (verdoppelt sich pro Fehlversuch).
+MAX_BACKOFF_SECONDS = 300
+
 SAVE_DIR = Path("overlay_state")
 SAVE_DIR.mkdir(exist_ok=True)
 CONFIG_PATH = SAVE_DIR / "config.json"
-
-DEFAULT_TOURNAMENT_ID = "tio:Lo0yC6ACT2k9a"
 
 app = Flask(__name__)
 CORS(app)
@@ -45,14 +48,18 @@ stream_state = {
 
 table1_history = []
 history_index_by_match_id = {}
-table_slot_assignments = {}
 current_tournament_id = None
-stream_override = {"match_id": None}
+# table_match_id: Match, das beim Setzen des Overrides auf dem Streamtisch lief.
+stream_override = {"match_id": None, "table_match_id": None}
 payload_cache_lock = Lock()
+# Sorgt dafuer, dass immer nur ein API-Abruf gleichzeitig laeuft.
+payload_fetch_lock = Lock()
 payload_cache = {
     "tournament_id": None,
     "payload": None,
-    "last_attempt_monotonic": None,
+    "etag": None,
+    "next_attempt_monotonic": None,
+    "failures": 0,
     "last_success_monotonic": None,
     "last_error": "",
     "served_stale": False,
@@ -77,9 +84,7 @@ def build_api_url(tournament_id: str) -> str:
 def extract_tournament_id(value: str):
     if not value:
         return None
-    value = value.strip()
-    if value.startswith("tio:"):
-        return value
+    value = unquote(value.strip())
     match = re.search(r"(tio:[A-Za-z0-9]+)", value)
     return match.group(1) if match else None
 
@@ -89,7 +94,9 @@ def clear_payload_cache():
         payload_cache.update({
             "tournament_id": None,
             "payload": None,
-            "last_attempt_monotonic": None,
+            "etag": None,
+            "next_attempt_monotonic": None,
+            "failures": 0,
             "last_success_monotonic": None,
             "last_error": "",
             "served_stale": False,
@@ -110,20 +117,24 @@ def payload_cache_age_seconds():
     return max(0.0, time.monotonic() - float(last_success_monotonic))
 
 
-def payload_attempt_age_seconds():
-    last_attempt_monotonic = payload_cache.get("last_attempt_monotonic")
-    if last_attempt_monotonic is None:
-        return None
-    return max(0.0, time.monotonic() - float(last_attempt_monotonic))
+def poll_interval_seconds(payload):
+    tournament = (payload.get("tournaments") or [{}])[0]
+    if str(tournament.get("state", "")).lower() == "finished":
+        return max(API_POLL_INTERVAL_SECONDS, FINISHED_POLL_INTERVAL_SECONDS)
+    return API_POLL_INTERVAL_SECONDS
 
 
-def is_payload_cache_fresh():
-    age_seconds = payload_attempt_age_seconds()
-    return (
-        cached_payload_matches_current_tournament()
-        and age_seconds is not None
-        and age_seconds < API_POLL_INTERVAL_SECONDS
-    )
+def error_backoff_seconds(failures, response):
+    """Wartezeit nach einem Fehler: Retry-After der API beachten, sonst verdoppeln."""
+    status = response.status_code if response is not None else None
+    if status in {401, 403, 404}:
+        return MAX_BACKOFF_SECONDS
+    delay = min(MAX_BACKOFF_SECONDS, API_POLL_INTERVAL_SECONDS * 2 ** min(failures - 1, 10))
+    try:
+        retry_after = float(response.headers.get("Retry-After", 0)) if response is not None else 0
+    except ValueError:
+        retry_after = 0
+    return max(delay, retry_after)
 
 
 def format_elapsed(seconds_total):
@@ -176,16 +187,10 @@ def round_label(round_obj):
     if not round_obj:
         return "Aktuelle Runde"
     name = round_obj.get("name")
-    params = round_obj.get("nameParams", {})
+    params = round_obj.get("nameParams") or {}
     if name == "FINALS":
         d = params.get("denominator")
-        if d == 1:
-            return "Finale"
-        if d == 2:
-            return "1/2 Finale"
-        if d == 4:
-            return "1/4 Finale"
-        return f"Finalrunde ({d})"
+        return "Finale" if d == 1 else f"1/{d} Finale"
     if name == "THIRD_PLACE":
         return "Spiel um Platz 3"
     idx = round_obj.get("index")
@@ -200,9 +205,9 @@ def stage_group_name(stage_obj):
     stage_name = str(stage_obj.get("name", "")).strip().lower()
     tournament_mode = str(stage_obj.get("tournamentMode", "")).lower()
 
-    if "ko" in stage_name or tournament_mode == "elimination":
+    if "elimination" in tournament_mode or stage_name.startswith("ko"):
         return "KO Runde"
-    if "preliminary" in stage_name or "vorrunde" in stage_name or tournament_mode == "monster_dyp":
+    if "preliminary" in stage_name or "vorrunde" in stage_name or tournament_mode in {"monster_dyp", "swiss"}:
         return "Vorrunde"
     return "Sonstiges"
 
@@ -216,7 +221,7 @@ def get_effective_state(match):
 
     if raw_state in {"running", "live", "active", "started"}:
         return "live"
-    if raw_state in {"open", "pending", "announced", "called"}:
+    if raw_state in {"open", "planned", "paused", "pending", "announced", "called"}:
         return "upcoming"
     if raw_state == "played":
         if not has_result and not has_points and not has_winner:
@@ -227,16 +232,6 @@ def get_effective_state(match):
     if raw_state == "bye":
         return "bye"
     return "unknown"
-
-
-def get_running_stage(data):
-    stages = data.get("stages", [])
-    running = [s for s in stages if str(s.get("state", "")).lower() == "running"]
-    if running:
-        return sorted(running, key=lambda s: int(s.get("order", 9999)))[0]
-    if stages:
-        return sorted(stages, key=lambda s: int(s.get("order", 9999)))[-1]
-    return None
 
 
 def get_court(data, court_number):
@@ -309,180 +304,59 @@ def sort_live_candidates(matches):
     return sorted(matches, key=key)
 
 
-def has_table_slot_assignment(table_number):
-    for slot in table_slot_assignments.values():
-        try:
-            if int(slot) == int(table_number):
-                return True
-        except (TypeError, ValueError):
-            continue
-    return False
-
-
-def assign_live_slots(live_like):
+def active_assignment(payload, table_number):
     """
-    Persist a stable mapping from live/upcoming match_id -> streaming table slot.
-    This prevents remaining live matches from shifting to lower table numbers
-    when a lower-numbered table has already finished.
+    Aktuelle Belegung eines Tisches.
+
+    Kickertool traegt den Tisch erst nach Spielende in match["courts"] ein. Bei
+    laufenden Spielen steht er nur in der Liste "activeMatches".
     """
-    global table_slot_assignments
+    court = get_court(payload, table_number)
+    if not court:
+        return None
+    for assignment in payload.get("activeMatches") or []:
+        if assignment.get("courtId") == court.get("_id") and assignment.get("matchId"):
+            return assignment
+    return None
 
-    live_like = sort_live_candidates(live_like)
-    used_slots = set()
 
-    # Keep existing assignments where possible.
-    for match in live_like:
-        slot = table_slot_assignments.get(get_match_id(match))
-        if isinstance(slot, int) and slot > 0 and slot not in used_slots:
-            used_slots.add(slot)
+def called_match_id(payload, table_number):
+    """ID des Matches, das auf dem Tisch wirklich aufgerufen ist."""
+    assignment = active_assignment(payload, table_number)
+    return assignment["matchId"] if assignment and assignment.get("announced") else None
 
-    # Assign free slots to newly seen matches in sorted order.
-    next_slot = 1
-    for match in live_like:
-        match_id = get_match_id(match)
-        if not match_id:
-            continue
-        slot = table_slot_assignments.get(match_id)
-        if isinstance(slot, int) and slot > 0:
-            continue
-        while next_slot in used_slots:
-            next_slot += 1
-        table_slot_assignments[match_id] = next_slot
-        used_slots.add(next_slot)
-        next_slot += 1
+
+def latest_table_result(payload, table_number):
+    court = get_court(payload, table_number)
+    if not court:
+        return None
+    results = [
+        m for m in payload.get("matches", [])
+        if get_effective_state(m) == "result" and court.get("_id") in (m.get("courts") or [])
+    ]
+    # endTime ist ein ISO-Zeitstempel in UTC und damit direkt sortierbar.
+    return max(results, key=lambda m: str(m.get("endTime") or ""), default=None)
 
 
 def select_display_match(payload, table_number=1):
-    all_matches = payload.get("matches", [])
-    running_stage = get_running_stage(payload)
-    running_stage_id = running_stage.get("_id") if running_stage else None
+    matches_by_id = {get_match_id(m): m for m in payload.get("matches", [])}
 
-    stage_matches = [m for m in all_matches if (not running_stage_id or m.get("stageId") == running_stage_id)]
-
-    # 0) Manueller Stream-Override hat Vorrang fuer Tisch 1
-    override_match_id = stream_override.get("match_id")
-    if int(table_number) == 1 and override_match_id:
-        override_match = next((m for m in all_matches if get_match_id(m) == override_match_id), None)
+    # 1) Manuelle Auswahl
+    if int(table_number) == STREAM_TABLE_NUMBER:
+        override_match = matches_by_id.get(stream_override.get("match_id"))
         if override_match is not None:
             return normalize_match(override_match, payload, table_number, "manual_override")
 
-    def match_sort_key(m):
-        return (
-            int(m.get("roundOrder", -1) if m.get("roundOrder") is not None else -1),
-            str(m.get("startTime") or ""),
-            int(m.get("order", -1) if m.get("order") is not None else -1),
-        )
+    # 2) Match, das dem Tisch gerade zugewiesen ist
+    assignment = active_assignment(payload, table_number)
+    if assignment and assignment["matchId"] in matches_by_id:
+        reason = "table_called" if assignment.get("announced") else "table_assigned"
+        return normalize_match(matches_by_id[assignment["matchId"]], payload, table_number, reason)
 
-    # 1) Letztes explizites Result dieses Tisches suchen
-    latest_court_result = None
-    court = get_court(payload, table_number)
-    if court:
-        court_id = court["_id"]
-        court_results = [
-            m for m in stage_matches
-            if get_effective_state(m) == "result"
-            and isinstance(m.get("courts"), list)
-            and court_id in m["courts"]
-        ]
-        court_results = sorted(court_results, key=match_sort_key, reverse=False)
-        if court_results:
-            latest_court_result = court_results[-1]
-
-    latest_result_round_order = None
-    if latest_court_result and latest_court_result.get("roundOrder") is not None:
-        latest_result_round_order = int(latest_court_result.get("roundOrder"))
-
-    # 2) Laufende / kommende Matches der aktuellen Stage
-    live_like = [m for m in stage_matches if get_effective_state(m) in {"live", "upcoming"}]
-    if not live_like:
-        live_like = [m for m in all_matches if get_effective_state(m) in {"live", "upcoming"}]
-
-    live_like = sort_live_candidates(live_like)
-    # KO-Schutz:
-    # Wenn es bereits ein echtes Result für Tisch 1 gibt, dürfen nur Matches
-    # aus demselben Feld (groupId) als Fortsetzung von Tisch 1 gelten.
-    if latest_court_result is not None and latest_court_result.get("groupId") is not None:
-        live_like = [
-            m for m in live_like
-            if m.get("groupId") == latest_court_result.get("groupId")
-        ]
-
-    # 3) WENN es schon ein echtes Tisch-Result gibt:
-    #    -> KEINE stabile Slot-Zuordnung priorisieren
-    #    -> nur auf höhere Runde springen
-    if latest_court_result is not None:
-        if live_like:
-            newer_round_matches = [
-                m for m in live_like
-                if m.get("roundOrder") is not None
-                and latest_result_round_order is not None
-                and int(m.get("roundOrder")) > latest_result_round_order
-                and latest_court_result is not None
-                and m.get("groupId") == latest_court_result.get("groupId")
-            ]
-
-            if newer_round_matches:
-                newer_round_matches = sorted(newer_round_matches, key=match_sort_key, reverse=False)
-                chosen = newer_round_matches[0]
-                match_id = get_match_id(chosen)
-                if match_id:
-                    table_slot_assignments[match_id] = int(table_number)
-                    if current_tournament_id:
-                        save_state(current_tournament_id)
-                return normalize_match(chosen, payload, table_number, "newer_round_live_priority")
-
-            same_round_matches = [
-                m for m in live_like
-                if m.get("roundOrder") is not None
-                and latest_result_round_order is not None
-                and int(m.get("roundOrder")) == latest_result_round_order
-                and latest_court_result is not None
-                and m.get("groupId") == latest_court_result.get("groupId")
-            ]
-
-            if same_round_matches:
-                return normalize_match(latest_court_result, payload, table_number, "same_round_result_hold")
-
-        return normalize_match(latest_court_result, payload, table_number, "court_result")
-
-    # 4) Nur wenn es noch KEIN echtes Tisch-Result gibt:
-    #    stabile Slot-Zuordnung verwenden
-    if live_like:
-        assign_live_slots(live_like)
-
-        for match in live_like:
-            if table_slot_assignments.get(get_match_id(match)) == int(table_number):
-                return normalize_match(match, payload, table_number, "stable_live_slot")
-
-        if int(table_number) == STREAM_TABLE_NUMBER and (
-            table1_history
-            or has_table_slot_assignment(table_number)
-        ):
-            # Sobald Tisch 1 bereits einen Stream-Kontext hatte, darf kein anderes
-            # Rest-Match automatisch in den Streamslot nachruecken.
-            # Erst ein neu auf Slot 1 zugeordnetes Match schaltet wieder um.
-            live_like = []
-
-        idx = max(0, int(table_number) - 1)
-        if len(live_like) > idx:
-            chosen = live_like[idx]
-            match_id = get_match_id(chosen)
-            if match_id:
-                table_slot_assignments[match_id] = int(table_number)
-                if current_tournament_id:
-                    save_state(current_tournament_id)
-            return normalize_match(chosen, payload, table_number, "auto_live_slot")
-
-    # 5) Letzter Fallback: History
-    if table_number == 1 and table1_history:
-        last = deepcopy(table1_history[-1])
-        last["found"] = True
-        last["table_number"] = table_number
-        last["tournament_name"] = (payload.get("tournaments") or [{}])[0].get("name", "Turnier")
-        last["tournament_id"] = current_tournament_id
-        last["display_state"] = "result"
-        last["source_reason"] = "history_fallback"
-        return last
+    # 3) Tisch ist frei: letztes Ergebnis dieses Tisches halten
+    result = latest_table_result(payload, table_number)
+    if result is not None:
+        return normalize_match(result, payload, table_number, "table_result")
 
     return {
         "found": False,
@@ -494,12 +368,21 @@ def select_display_match(payload, table_number=1):
     }
 
 
+def expire_stream_override(payload):
+    """Manuelle Auswahl beenden, sobald auf dem Streamtisch ein neues Match aufgerufen wird."""
+    if not stream_override.get("match_id"):
+        return
+    called = called_match_id(payload, STREAM_TABLE_NUMBER)
+    if called and called != stream_override.get("table_match_id"):
+        stream_override.update({"match_id": None, "table_match_id": None})
+        save_state(current_tournament_id)
+
+
 def serialize_state():
     return {
         "overlay_state": overlay_state,
         "stream_state": stream_state,
         "table1_history": table1_history,
-        "table_slot_assignments": table_slot_assignments,
         "stream_override": stream_override,
     }
 
@@ -528,22 +411,23 @@ def save_state(tournament_id):
 
 
 def reset_runtime_state():
-    global table1_history, table_slot_assignments
+    global table1_history
     overlay_state["swapped"] = False
-    stream_override["match_id"] = None
+    stream_override.update({"match_id": None, "table_match_id": None})
     stream_state["stream_offset_seconds"] = 0.0
     stream_state["timer_running"] = False
     stream_state["timer_started_at_unix"] = None
     table1_history = []
-    table_slot_assignments = {}
     rebuild_history_index()
 
 
 def load_state(tournament_id):
-    global table1_history, table_slot_assignments
-    path = tournament_save_path(tournament_id)
+    global table1_history
     reset_runtime_state()
+    if not tournament_id:
+        return
 
+    path = tournament_save_path(tournament_id)
     if not path.exists():
         return
 
@@ -557,8 +441,9 @@ def load_state(tournament_id):
         stream_state["timer_started_at_unix"] = saved_stream.get("timer_started_at_unix", None)
 
         table1_history = list(data.get("table1_history", []) or [])
-        table_slot_assignments = dict(data.get("table_slot_assignments", {}) or {})
-        stream_override["match_id"] = (data.get("stream_override", {}) or {}).get("match_id")
+        saved_override = data.get("stream_override", {}) or {}
+        stream_override["match_id"] = saved_override.get("match_id")
+        stream_override["table_match_id"] = saved_override.get("table_match_id")
         rebuild_history_index()
     except Exception:
         reset_runtime_state()
@@ -575,7 +460,7 @@ def load_global_config():
                 return
         except Exception:
             pass
-    current_tournament_id = DEFAULT_TOURNAMENT_ID
+    current_tournament_id = None
 
 
 def save_global_config():
@@ -594,7 +479,7 @@ def switch_tournament(tournament_id):
 
 
 def get_current_api_url():
-    return build_api_url(current_tournament_id)
+    return build_api_url(current_tournament_id) if current_tournament_id else ""
 
 
 def get_payload_cache_status():
@@ -608,52 +493,100 @@ def get_payload_cache_status():
         }
 
 
-def fetch_payload(force=False):
-    # Browser-Seiten duerfen lokal haeufig pollen; der externe Tournament-API-Abruf
-    # wird zentral im Proxy gedrosselt und bei Fehlern kurzfristig aus dem Cache bedient.
+class PayloadUnavailable(RuntimeError):
+    pass
+
+
+def cached_payload_if_waiting():
+    """(Payload, fertig): fertig=True, solange noch kein neuer API-Abruf faellig ist."""
     with payload_cache_lock:
-        if not force and is_payload_cache_fresh():
-            return payload_cache["payload"]
+        same_tournament = payload_cache["tournament_id"] == current_tournament_id
+        cached = payload_cache["payload"] if same_tournament else None
+        next_attempt = payload_cache["next_attempt_monotonic"] if same_tournament else None
+        if next_attempt is None or time.monotonic() >= next_attempt:
+            return cached, False
+        if cached is None:
+            raise PayloadUnavailable(payload_cache["last_error"])
+        return cached, True
 
-        cached_payload = payload_cache["payload"] if cached_payload_matches_current_tournament() else None
-        attempt_age_seconds = payload_attempt_age_seconds()
 
-        if (
-            not force
-            and cached_payload is None
-            and payload_cache.get("tournament_id") == current_tournament_id
-            and attempt_age_seconds is not None
-            and attempt_age_seconds < API_POLL_INTERVAL_SECONDS
-            and payload_cache.get("last_error")
-        ):
-            raise RuntimeError(payload_cache["last_error"])
+def fetch_payload():
+    """
+    Turnierdaten liefern und die API dabei so wenig wie moeglich belasten.
 
-        try:
-            response = requests.get(
-                get_current_api_url(),
-                headers=REQUEST_HEADERS,
-                timeout=API_REQUEST_TIMEOUT_SECONDS,
-            )
-            response.raise_for_status()
-            payload = response.json()
-        except (requests.RequestException, ValueError) as exc:
-            payload_cache["tournament_id"] = current_tournament_id
-            payload_cache["last_attempt_monotonic"] = time.monotonic()
-            payload_cache["last_error"] = str(exc)
-            payload_cache["served_stale"] = cached_payload is not None
-            if cached_payload is not None:
-                return cached_payload
-            raise
+    Alle Browser-Seiten teilen sich einen Cache. Die API wird hoechstens einmal pro
+    Intervall gefragt, per ETag nur bei Aenderungen neu uebertragen und nach Fehlern
+    zunehmend seltener. Ohne geoeffnete Seite gibt es keine Abrufe.
+    """
+    if not current_tournament_id:
+        raise PayloadUnavailable("Kein Turnier ausgewaehlt")
 
+    cached, done = cached_payload_if_waiting()
+    if done:
+        return cached
+
+    # Laeuft schon ein Abruf, reicht der bisherige Stand. Gewartet wird nur ohne Daten.
+    if not payload_fetch_lock.acquire(blocking=cached is None):
+        return cached
+    try:
+        cached, done = cached_payload_if_waiting()
+        if done:
+            return cached
+        return request_payload(current_tournament_id, cached)
+    finally:
+        payload_fetch_lock.release()
+
+
+def request_payload(tournament_id, cached):
+    headers = dict(REQUEST_HEADERS)
+    if cached is not None and payload_cache["etag"]:
+        headers["If-None-Match"] = payload_cache["etag"]
+
+    response = None
+    try:
+        response = requests.get(
+            build_api_url(tournament_id), headers=headers, timeout=API_REQUEST_TIMEOUT_SECONDS
+        )
+        response.raise_for_status()
+        payload = cached if response.status_code == 304 else response.json()
+        etag = response.headers.get("ETag") or (payload_cache["etag"] if payload is cached else None)
+    except (requests.RequestException, ValueError) as exc:
+        with payload_cache_lock:
+            if tournament_id == current_tournament_id:
+                failures = payload_cache["failures"] + 1
+                payload_cache.update({
+                    "tournament_id": tournament_id,
+                    "failures": failures,
+                    "next_attempt_monotonic": time.monotonic() + error_backoff_seconds(failures, response),
+                    "last_error": str(exc),
+                    "served_stale": cached is not None,
+                })
+        if cached is not None:
+            return cached
+        raise PayloadUnavailable(str(exc)) from exc
+
+    with payload_cache_lock:
+        # Wurde waehrend des Abrufs das Turnier gewechselt, gehoert die Antwort zum alten.
+        if tournament_id != current_tournament_id:
+            raise PayloadUnavailable("Turnier wurde gewechselt")
+        now = time.monotonic()
         payload_cache.update({
-            "tournament_id": current_tournament_id,
+            "tournament_id": tournament_id,
             "payload": payload,
-            "last_attempt_monotonic": time.monotonic(),
-            "last_success_monotonic": time.monotonic(),
+            "etag": etag,
+            "next_attempt_monotonic": now + poll_interval_seconds(payload),
+            "failures": 0,
+            "last_success_monotonic": now,
             "last_error": "",
             "served_stale": False,
         })
-        return payload
+    expire_stream_override(payload)
+    return payload
+
+
+@app.errorhandler(PayloadUnavailable)
+def handle_payload_unavailable(exc):
+    return jsonify({"ok": False, "error": str(exc)}), 503
 
 
 def register_stream_history(display_match):
@@ -722,6 +655,7 @@ def get_config():
         "api_poll_interval_seconds": API_POLL_INTERVAL_SECONDS,
         "api_request_timeout_seconds": API_REQUEST_TIMEOUT_SECONDS,
         "payload_cache": cache_status,
+        "stream_override_match_id": stream_override.get("match_id"),
     })
 
 
@@ -911,7 +845,7 @@ def build_bracket_mini_payload(payload):
 
     for ro in round_orders_to_show:
         round_matches = sorted(
-            [m for m in group_matches if int(m.get("roundOrder", -999)) == ro],
+            [m for m in group_matches if m.get("roundOrder") is not None and int(m["roundOrder"]) == ro],
             key=lambda m: int(m.get("order", 9999) if m.get("order") is not None else 9999),
         )
         if not round_matches:
@@ -941,26 +875,26 @@ def bracket_mini():
 
 
 def build_live_candidates_payload(payload):
-    all_matches = payload.get("matches", [])
-    running_stage = get_running_stage(payload)
-    running_stage_id = running_stage.get("_id") if running_stage else None
-    stage_matches = [m for m in all_matches if (not running_stage_id or m.get("stageId") == running_stage_id)]
     entry_map = build_map(payload.get("entries"))
     round_map = build_map(payload.get("rounds"))
     court_map = build_map(payload.get("courts"))
+    court_by_match_id = {
+        a.get("matchId"): court_map.get(a.get("courtId")) for a in payload.get("activeMatches") or []
+    }
 
-    candidates = [m for m in stage_matches if get_effective_state(m) in {"live", "upcoming"}]
+    # KO-Spiele, deren Teams noch nicht feststehen, sind nicht auswaehlbar.
+    candidates = [
+        m for m in payload.get("matches", [])
+        if get_effective_state(m) in {"live", "upcoming"}
+        and len(m.get("entries") or []) >= 2 and all(m["entries"][:2])
+    ]
     candidates = sort_live_candidates(candidates)
 
     items = []
     for m in candidates:
         entries = m.get("entries", [])
-        courts = m.get("courts") if isinstance(m.get("courts"), list) else []
-        court_labels = []
-        for cid in courts:
-            court = court_map.get(cid)
-            if court:
-                court_labels.append(f'Tisch {court.get("number", "?")}')
+        court = court_by_match_id.get(get_match_id(m))
+        court_labels = [f'Tisch {court.get("number", "?")}'] if court else []
         items.append({
             "match_id": get_match_id(m),
             "display_state": get_effective_state(m),
@@ -990,7 +924,10 @@ def get_stream_override():
 def set_stream_override():
     payload = request.get_json(silent=True) or {}
     match_id = payload.get("match_id")
+    with payload_cache_lock:
+        cached = payload_cache["payload"] if cached_payload_matches_current_tournament() else None
     stream_override["match_id"] = str(match_id).strip() if match_id else None
+    stream_override["table_match_id"] = called_match_id(cached, STREAM_TABLE_NUMBER) if cached else None
     if current_tournament_id:
         save_state(current_tournament_id)
     return jsonify({"ok": True, "match_id": stream_override.get("match_id")})
@@ -998,7 +935,7 @@ def set_stream_override():
 
 @app.route("/stream_override/clear", methods=["POST"])
 def clear_stream_override():
-    stream_override["match_id"] = None
+    stream_override.update({"match_id": None, "table_match_id": None})
     if current_tournament_id:
         save_state(current_tournament_id)
     return jsonify({"ok": True, "match_id": None})
@@ -1017,9 +954,8 @@ def history_text():
 
 @app.route("/history/reset", methods=["GET", "POST"])
 def history_reset():
-    global table1_history, table_slot_assignments
+    global table1_history
     table1_history = []
-    table_slot_assignments = {}
     rebuild_history_index()
     if current_tournament_id:
         save_state(current_tournament_id)
@@ -1043,44 +979,15 @@ def history_export():
 @app.route("/debug/display_match_logic/<int:table_number>")
 def debug_display_match_logic(table_number):
     payload = fetch_payload()
-
-    all_matches = payload.get("matches", [])
-    running_stage = get_running_stage(payload)
-    running_stage_id = running_stage.get("_id") if running_stage else None
-    stage_matches = [m for m in all_matches if (not running_stage_id or m.get("stageId") == running_stage_id)]
-
-    court = get_court(payload, table_number)
-    court_id = court["_id"] if court else None
-
-    def short(m):
-        return {
-            "id": get_match_id(m),
-            "state": m.get("state"),
-            "effective_state": get_effective_state(m),
-            "roundOrder": m.get("roundOrder"),
-            "order": m.get("order"),
-            "startTime": m.get("startTime"),
-            "courts": m.get("courts"),
-            "groupId": m.get("groupId"),
-            "roundId": m.get("roundId"),
-            "entries": m.get("entries"),
-        }
-
-    court_results = [
-        m for m in stage_matches
-        if get_effective_state(m) == "result"
-        and isinstance(m.get("courts"), list)
-        and court_id in m["courts"]
-    ] if court_id else []
-
-    live_like = [m for m in stage_matches if get_effective_state(m) in {"live", "upcoming"}]
+    result = latest_table_result(payload, table_number)
 
     return jsonify({
-        "running_stage": running_stage,
-        "court": court,
-        "court_results": [short(m) for m in court_results],
-        "live_like": [short(m) for m in live_like],
-        "table_slot_assignments": table_slot_assignments,
+        "court": get_court(payload, table_number),
+        "active_assignment": active_assignment(payload, table_number),
+        "active_matches": payload.get("activeMatches"),
+        "latest_result": None if result is None else {
+            k: result.get(k) for k in ("_id", "state", "startTime", "endTime", "courts")
+        },
         "stream_override": stream_override,
         "selected": select_display_match(payload, table_number),
     })

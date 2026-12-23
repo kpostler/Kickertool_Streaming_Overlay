@@ -51,10 +51,8 @@ if not exist ".venv\Scripts\python.exe" (
   echo Erstelle virtuelle Umgebung in .venv...
   %PYTHON_BOOTSTRAP% -m venv .venv
   if errorlevel 1 (
-    echo Venv konnte nicht erstellt werden.
     echo Verwendeter Interpreter: %PYTHON_BOOTSTRAP%
-    pause
-    exit /b 1
+    goto venv_defekt
   )
 )
 
@@ -64,19 +62,19 @@ if not exist ".venv\Scripts\python.exe" (
   exit /b 1
 )
 
-echo Installiere oder aktualisiere Abhaengigkeiten...
-".venv\Scripts\python.exe" -m pip install --upgrade pip
-if errorlevel 1 (
-  echo Pip konnte nicht aktualisiert werden.
-  pause
-  exit /b 1
-)
+".venv\Scripts\python.exe" -m pip --version >nul 2>nul
+if errorlevel 1 goto venv_defekt
 
-".venv\Scripts\python.exe" -m pip install -r requirements.txt
+echo Installiere oder aktualisiere Abhaengigkeiten...
+".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -r requirements.txt
 if errorlevel 1 (
-  echo Requirements konnten nicht installiert werden.
-  pause
-  exit /b 1
+  ".venv\Scripts\python.exe" -c "import flask, flask_cors, requests" >nul 2>nul
+  if errorlevel 1 (
+    echo Requirements konnten nicht installiert werden. Besteht eine Internetverbindung?
+    pause
+    exit /b 1
+  )
+  echo Aktualisierung fehlgeschlagen, nutze die bereits installierten Pakete.
 )
 
 echo Starte Proxy...
@@ -100,3 +98,14 @@ echo   http://127.0.0.1:8000/standings_mini.html
 echo   http://127.0.0.1:8000/bracket_mini.html
 echo.
 pause
+exit /b 0
+
+:venv_defekt
+echo.
+echo Die Python-Umgebung .venv ist unvollstaendig.
+echo Haeufigste Ursache: Der Ordnerpfad ist zu lang fuer Windows.
+echo Bitte den Projektordner an einen kurzen Ort legen, z. B. C:\Kicker-Overlay,
+echo dort den Unterordner .venv loeschen, falls vorhanden, und das Skript neu starten.
+echo Aktueller Ort: "%~dp0"
+pause
+exit /b 1
