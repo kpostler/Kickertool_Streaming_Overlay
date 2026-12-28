@@ -819,10 +819,13 @@ def display_match(table_number):
     payload = fetch_payload()
     match = select_display_match(payload, table_number=table_number)
 
+    if table_number == 1:
+        live = bool(match.get("found")) and match.get("display_state") == "live"
+        live_score.set_match(match.get("match_id"), live)
+        overlay_seen["obs" if "OBS/" in request.headers.get("User-Agent", "") else "browser"] = time.monotonic()
+
     if table_number == 1 and match.get("found"):
         register_stream_history(match)
-        live_score.set_match(match.get("match_id"), match.get("display_state") == "live")
-        overlay_seen["obs" if "OBS/" in request.headers.get("User-Agent", "") else "browser"] = time.monotonic()
         if payload.get("matches"):
             ratings.ensure_loaded(current_tournament_id)
         match = add_player_info(match, payload)

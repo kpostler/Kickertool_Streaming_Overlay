@@ -262,6 +262,29 @@ class LiveScoreTest(unittest.TestCase):
             self.assertEqual(self.show(1, 0), 1)
             start.assert_called()
 
+    def test_first_match_after_start_ignores_warm_up(self):
+        """Neues Turnier: an Tisch 1 gab es noch kein Spiel, oder es war erst angekuendigt."""
+        for before in ((None, False), ("m1", False)):
+            with self.subTest(before):
+                self.score = LiveScore(self.score.path)
+                self.score.match = scoreboard.Match()
+                self.score.settings["enabled"] = True
+                self.score.set_match(*before)
+                self.show(2, 0)
+                self.score.set_match("m1", True)
+                self.assertEqual(self.state()[0], [0, 0])
+                self.assertTrue(self.score.status()["waiting"])
+                self.show(0, 0)
+                self.assertEqual(self.show(0, 1), 1)
+
+    def test_restart_during_a_match_keeps_the_score(self):
+        self.score = LiveScore(self.score.path)
+        self.score.match = scoreboard.Match()
+        self.score.set_match("m1", True)
+        self.show(3, 2)
+        self.score.set_match("m1", True)
+        self.assertEqual(self.state()[0], [3, 2])
+
     def test_match_starts_at_once_with_counters_at_zero(self):
         self.show(0, 0)
         self.score.set_match("m2", True)

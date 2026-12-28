@@ -209,6 +209,7 @@ class LiveScore:
         except (OSError, ValueError):
             pass
         self.lock = threading.Lock()
+        self.started_id, self.table_known = None, False
         self.match = self.match_id = None
         self.live = self.match_over = False
         self.set_correction = [0, 0]
@@ -226,13 +227,20 @@ class LiveScore:
         self.wake.set()
 
     def set_match(self, match_id, live):
-        """Vom Proxy bei jedem Abruf gemeldet. Ein neues Spiel beginnt bei 0:0."""
+        """Vom Proxy bei jedem Abruf gemeldet, ohne Spiel an Tisch 1 mit None.
+
+        Ein neues Spiel beginnt bei 0:0. Nur wenn es bei der ersten Meldung nach dem Start schon laeuft,
+        gilt der Stand am Zaehler: dann wurde das Overlay mitten im Spiel gestartet.
+        """
         with self.lock:
             if match_id != self.match_id:
-                if self.match and self.match_id is not None:
-                    self.match.new_match()
                 self.match_id, self.set_correction = match_id, [0, 0]
                 self.match_over = True
+            if live and match_id != self.started_id:
+                if self.match and self.table_known:
+                    self.match.new_match()
+                self.started_id = match_id
+            self.table_known = True
             self.match_over = self.match_over or (self.live and not live)
             self.live = live
             if self.match_over and not self.prepare_lock.locked():
