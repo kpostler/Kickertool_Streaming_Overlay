@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Kurzanleitung Stream-Overlay</title>
+  <style>
+    @page { size: A4; margin: 12mm 14mm; }
+    * { box-sizing: border-box; }
+    body { max-width: 800px; margin: 0 auto; padding: 20px; background: #fff; color: #1a1a1a; font: 15px/1.45 "Segoe UI", Arial, sans-serif; }
+    h1 { margin: 0 0 4px; font-size: 25px; }
+    h2 { margin: 18px 0 6px; padding-bottom: 3px; border-bottom: 2px solid #b3202a; font-size: 18px; }
+    p { margin: 6px 0; }
+    ol, ul { margin: 6px 0; padding-left: 24px; }
+    li { margin: 3px 0; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 5px 8px; border: 1px solid #bbb; text-align: left; vertical-align: top; }
+    th { background: #f1f1f1; }
+    td:first-child { width: 33%; font-weight: 600; }
+    code { font-family: Consolas, monospace; font-size: 0.93em; overflow-wrap: anywhere; }
+    .steps { list-style: none; padding: 0; counter-reset: s; }
+    .steps li { display: grid; grid-template-columns: 30px 1fr 1.15fr; gap: 12px; align-items: center; padding: 8px 0; border-bottom: 1px solid #ddd; margin: 0; }
+    .steps li::before { counter-increment: s; content: counter(s); width: 28px; height: 28px; border-radius: 50%; background: #b3202a; color: #fff; font-weight: 700; line-height: 28px; text-align: center; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+    .steps li > div:last-child { grid-column: 2 / 4; }
+    .plain li::before { content: "!"; }
+    .steps img { width: 100%; display: block; border-radius: 6px; }
+    @media (max-width: 600px) { .steps li { grid-template-columns: 30px 1fr; } .steps img { grid-column: 2; } .steps li > div:last-child { grid-column: 2; } }
+    .wide { display: block; width: 75%; margin: 8px 0 8px 24px; border-radius: 6px; }
+    .print { float: right; padding: 7px 14px; font: inherit; cursor: pointer; }
+    @media print {
+      body { max-width: none; padding: 0; font-size: 10pt; line-height: 1.33; }
+      h1 { font-size: 17pt; }
+      h2 { margin-top: 10px; font-size: 12.5pt; }
+      th, td { padding: 3px 6px; }
+      .print { display: none; }
+      .page { break-before: page; }
+      .steps li { padding: 5px 0; }
+      tr, li { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <button class="print" onclick="print()">Drucken</button>
+  <h1>Kurzanleitung Stream-Overlay</h1>
+  <p>Alles läuft über die Steuerseite: <code>http://127.0.0.1:8000/control.html</code></p>
+
+  <p>In den Bildern ist gelb umrandet, wo du klicken musst.</p>
+
+  <h2>Vor dem Stream</h2>
+  <ol class="steps">
+    <li><div><strong>OBS starten</strong> und die Szene mit dem Tisch wählen. Beide Tischenden mit den Zählern müssen ganz im Bild sein.</div></li>
+    <li><div><strong><code>start_overlay.bat</code> doppelklicken.</strong> Die Steuerseite öffnet sich von selbst. Das schwarze Fenster offen lassen.</div></li>
+    <li><div><strong>Turnier auswählen.</strong> Das heutige steht oben. Fehlt es, unter „Anderes Turnier per Link oder ID“ den Kickertool-Link einfügen.</div><img src="anleitung_bilder/turnier.png" alt="Bereich Turnier auswählen, Knopf Auswählen markiert" /></li>
+    <li><div>Bei Bedarf <strong>Spielstand (1) und Zeitlupe (2) einschalten.</strong> Die Einstellung bleibt gespeichert.</div><img src="anleitung_bilder/spielstand.png" alt="Knöpfe Spielstand einschalten und Zeitlupe nach Toren einschalten markiert" /></li>
+    <li><div><strong>„Timer starten“ gleichzeitig mit dem Stream klicken.</strong> Sonst passen die Zeiten für YouTube nicht.</div><img src="anleitung_bilder/timer.png" alt="Knopf Timer starten markiert" /></li>
+    <li><div><strong>Status prüfen:</strong> So sollte es aussehen. Bei „Tisch 1“ ist Gelb in Ordnung, solange dort noch kein Spiel war.</div><img src="anleitung_bilder/status.png" alt="Bereich Status mit vier grünen Punkten" /></li>
+  </ol>
+
+  <h2>Während des Turniers</h2>
+  <ul>
+    <li><strong>Das Overlay folgt automatisch Tisch 1.</strong> Nach dem Aufruf in Kickertool dauert es etwa 15 Sekunden.</li>
+    <li><strong>Zähler vor jedem Spiel auf 0 stellen</strong>, auch die für die Sätze. Stehen vom Einspielen noch Tore am Zähler, zählt das Overlay erst nach dem Zurückstellen.</li>
+    <li><strong>Ergebnis gleich eintragen.</strong> Bis dahin gilt das Spiel als laufend. Danach bleibt das Ergebnis stehen, bis das nächste Spiel aufgerufen wird.</li>
+  </ul>
+  <ol class="steps plain">
+    <li><div><strong>Teams auf der falschen Seite?</strong> „Seiten tauschen“ klicken.</div><img src="anleitung_bilder/seiten.png" alt="Knopf Seiten tauschen markiert" /></li>
+    <li><div><strong>Zeitlupe vom Siegtor:</strong> 3 bis 5 Sekunden nach dem Tor „Zeitlupe jetzt zeigen“ klicken. Von selbst kommt sie nur, wenn das Tor am Zähler geschoben wird.</div><img src="anleitung_bilder/zeitlupe.png" alt="Knopf Zeitlupe jetzt zeigen markiert" /></li>
+    <li><div><strong>Falsches Spiel im Bild?</strong> Erst in Kickertool prüfen, welches Spiel an Tisch 1 aufgerufen ist. Notfalls hier das richtige wählen. Das endet von selbst beim nächsten Aufruf an Tisch 1.</div><img src="anleitung_bilder/auswahl.png" alt="Knopf Für Overlay wählen markiert" /></li>
+  </ol>
+
+  <h2>Nach dem Stream</h2>
+  <ol class="steps">
+    <li><div><strong>„Liste kopieren“ klicken</strong> und die Spiele mit Zeiten in die YouTube-Beschreibung einfügen.</div><img src="anleitung_bilder/youtube.png" alt="Knopf Liste kopieren markiert" /></li>
+    <li><div>Das schwarze Fenster schließen.</div></li>
+  </ol>
+
+  <h2>Wenn etwas nicht stimmt</h2>
+  <table>
+    <tr><th>Problem</th><th>Lösung</th></tr>
+    <tr><td>Overlay fehlt oder ist veraltet</td><td>Läuft das schwarze Fenster noch? Dann in OBS die Browser-Quelle anklicken und „Aktualisieren“ wählen.</td></tr>
+    <tr><td>„Kamera erkennt … nicht“</td><td>Tisch oder Kamera so ausrichten, dass beide Zähler frei im Bild sind. Der Spielstand kommt dann von selbst zurück.</td></tr>
+    <tr><td>Spielstand bleibt bei 0:0</td><td>Einen Torzähler auf 0 stellen, damit das Spiel als begonnen gilt.</td></tr>
+    <tr><td>Falsche Sätze</td><td>Satzzähler am Tisch prüfen oder mit „Satz links/rechts +/−“ korrigieren.</td></tr>
+    <tr><td>Keine Zeitlupe</td><td>Die Meldung unter den Satz-Knöpfen lesen. Wurde der Zähler sehr spät geschoben, kommt absichtlich keine.</td></tr>
+    <tr><td>„OBS ist nicht erreichbar“</td><td>Läuft OBS? Ist der WebSocket-Server eingeschaltet? Siehe „Einmalig einrichten“.</td></tr>
+    <tr><td>OBS ruckelt</td><td>Zuerst die Zeitlupe ausschalten, dann den Spielstand.</td></tr>
+  </table>
+
+  <div class="page">
+    <h2>Einmalig einrichten</h2>
+    <p><strong>Overlay</strong></p>
+    <ol>
+      <li>Python von <code>python.org</code> installieren und dabei „Add Python to PATH“ anhaken.</li>
+      <li>Das Overlay in einen kurzen Pfad entpacken, zum Beispiel <code>C:\Kicker-Overlay</code>.</li>
+      <li><code>start_overlay.bat</code> einmal mit Internetverbindung starten. Die nötigen Pakete werden dabei installiert.</li>
+      <li>In OBS eine Browser-Quelle mit <code>http://127.0.0.1:8000/Overlay.html</code> und 1920 × 1080 anlegen.</li>
+    </ol>
+    <p><strong>Spielstand und Zeitlupe</strong> (OBS 28 oder neuer)</p>
+    <ol>
+      <li>In OBS unter „Werkzeuge“ &gt; „WebSocket-Servereinstellungen“ den Server aktivieren.</li>
+      <li>Dort über „Verbindungsinformationen anzeigen“ das Passwort kopieren.</li>
+      <li>In OBS unter „Einstellungen“ &gt; „Ausgabe“ den Wiederholungspuffer aktivieren, 20 Sekunden reichen.</li>
+      <li>In OBS die Szene mit dem Tisch auswählen.</li>
+      <li>Auf der Steuerseite „Einmalig einrichten“ aufklappen, das Passwort einfügen (1), speichern (2) und die Zeitlupe anlegen (3). Die neue Quelle bleibt unsichtbar, bis eine Zeitlupe läuft.</li>
+    </ol>
+    <img class="wide" src="anleitung_bilder/einrichten.png" alt="Passwortfeld, Passwort speichern und Zeitlupe in OBS anlegen markiert" />
+    <p>Höhe, Neigung und Zoom der Kamera danach nicht mehr verändern. Der Tisch selbst darf etwas anders stehen.</p>
+
+    <h2>Fehler melden</h2>
+    <p>Am besten sofort, solange der Fehler noch zu sehen ist:</p>
+    <ul>
+      <li>Screenshot vom Stream und von der Steuerseite</li>
+      <li>Link zum Turnier und Uhrzeit</li>
+      <li>bei einem falschen Spiel zusätzlich den Inhalt von <code>http://127.0.0.1:5000/debug/display_match_logic/1</code></li>
+      <li>bei Spielstand oder Zeitlupe eine Aufnahme des Kamerabilds</li>
+    </ul>
+  </div>
+</body>
+</html>

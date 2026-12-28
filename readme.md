@@ -20,12 +20,18 @@ Key features:
 
 ---
 
+**Deutsche Kurzanleitung mit Bildern:** `anleitung.html`, also linked at the top of the control interface (`http://127.0.0.1:8000/anleitung.html`)
+
+---
+
 ## Project Structure
 
 ```
 project-root/
-├── overlay.html              # Main stream overlay (used in OBS browser source)
+├── Overlay.html              # Main stream overlay (used in OBS browser source)
 ├── control.html              # Manual control interface (override matches)
+├── anleitung.html            # German quick guide for stream operators (printable)
+├── anleitung_bilder/         # Screenshots used in the quick guide
 ├── standings_mini.html       # Mini standings panel
 ├── standings_full.html       # fullscreen standings panel
 ├── bracket_mini.html         # Mini bracket panel (KO phase)
