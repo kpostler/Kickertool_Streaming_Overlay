@@ -1,4 +1,5 @@
 """Liest den Spielstand laufend aus dem OBS-Bild und blendet nach Toren eine Zeitlupe ein."""
+import base64
 import json
 import queue
 import threading
@@ -26,7 +27,7 @@ CONFIRM_SECONDS = 10
 # War der Zaehler nach einem Anzeichen laenger verdeckt, gilt erst das naechste Anzeichen
 COVERED_SECONDS = 2
 # Ausschnitt mit dem Tisch (x, y, Breite, Hoehe bei 1920x1080), mit Platz fuer einen verschobenen Tisch
-REPLAY_AREA = (440, 30, 940, 900)
+REPLAY_AREA = (440, 60, 940, 900)
 # So gross erscheint sie im Bild. Groesser zu schreiben kostet nur Zeit.
 REPLAY_SIZE = (470, 450)
 
@@ -201,6 +202,7 @@ class LiveScore:
             self.recordings = []
         self.job = self.showing = self.clip = self.sign = self.last_sign = None
         self.show_lock = threading.Lock()
+        self.picture = None   # letztes Kamerabild mit seiner Ablesung
         self.settings = {"enabled": False, "replay": False, "password": ""}
         try:
             self.settings.update(json.loads(path.read_text(encoding="utf-8")))
@@ -376,6 +378,17 @@ class LiveScore:
             if obs:
                 obs.close()
 
+    def preview(self):
+        """Kamerabild mit Suchbereichen fuer die Steuerseite."""
+        picture = self.picture
+        if not self.settings["enabled"] or self.error or not picture:
+            return {"image": None, "error": self.error}
+        import scoreboard
+        frame, reading = picture
+        image = base64.b64encode(scoreboard.preview(frame, reading)).decode()
+        return {"image": f"data:image/jpeg;base64,{image}", "error": "",
+                "goals": reading.goals, "sets": reading.sets}
+
     def setup(self):
         obs = Obs(self.settings["password"])
         try:
@@ -385,6 +398,7 @@ class LiveScore:
 
     def _run(self):
         while True:
+            self.picture = None
             if not self.settings["enabled"]:
                 self.error = ""
                 self.wake.wait()
@@ -426,7 +440,9 @@ class LiveScore:
                 started = time.monotonic()
                 frame = cv2.imdecode(np.frombuffer(obs.screenshot(), np.uint8), cv2.IMREAD_COLOR)
                 self.error = ""
-                self.feed(scoreboard.read(frame))
+                reading = scoreboard.read(frame)
+                self.picture = frame, reading
+                self.feed(reading)
                 time.sleep(max(0.05, READ_SECONDS - (time.monotonic() - started)))
         finally:
             obs.close()

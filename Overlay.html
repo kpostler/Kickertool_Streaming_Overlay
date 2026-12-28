@@ -163,12 +163,13 @@
     body.with-info .player-info:not(:empty) { display: block; }
 
     /* Flach halten: direkt darueber sind im Kamerabild die Torzaehler. */
+    /* Neben dem Status statt darueber: dort liegt je nach Tischposition der Torzaehler. */
     .chance-box {
       position: absolute;
-      bottom: 66px;
-      left: 50%;
+      bottom: 14px;
+      left: calc(50% + 85px);
       transform: translateX(-50%);
-      width: 400px;
+      width: 330px;
       background: var(--panel);
       border: 2px solid var(--gold);
       border-radius: 12px;
@@ -176,6 +177,8 @@
       box-sizing: border-box;
       display: none;
     }
+
+    body.with-chance .status-box { left: calc(50% - 170px); }
 
     .chance-text {
       display: flex;
@@ -435,6 +438,7 @@
       // Nach dem Spiel ist die Prognose uninteressant.
       const showChance = enabled && matchOpen && Number.isFinite(chanceA);
       document.getElementById("chanceBox").style.display = showChance ? "block" : "none";
+      document.body.classList.toggle("with-chance", showChance);
       if (showChance) {
         setText("chanceA", `${chanceA} %`);
         setText("chanceB", `${100 - chanceA} %`);

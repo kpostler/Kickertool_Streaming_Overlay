@@ -240,6 +240,14 @@
       <button class="primary" onclick="replayNow()">Zeitlupe jetzt zeigen</button>
     </div>
     <div id="scoreState" class="status-line">Lade Zustand…</div>
+    <div id="previewBox" style="display: none">
+      <img id="previewImage" alt="Kamerabild mit den Bereichen der Zähler" style="display: none; width: 100%; max-width: 960px; margin-top: 12px; border-radius: 10px" />
+      <div id="previewText" class="status-line"></div>
+      <div class="small">Die Zähler an beiden Tischenden müssen in den Rahmen liegen. Grün heißt erkannt, Rot heißt nicht erkannt.</div>
+    </div>
+    <div class="button-row">
+      <button id="previewToggle" class="secondary" onclick="togglePreview()">Kamerabild prüfen</button>
+    </div>
     <div class="button-row">
       <button class="secondary" onclick="changeSets(0, 'plus')">Satz links +</button>
       <button class="secondary" onclick="changeSets(0, 'minus')">Satz links −</button>
@@ -427,7 +435,7 @@
       if (!missing.length) return;
       const names = { vorne: "den vorderen Torzähler", hinten: "den hinteren Torzähler" };
       box.textContent = `⚠ Die Kamera erkennt ${missing.map(m => names[m]).join(" und ")} nicht. `
-        + "Bitte prüfen: Ist in OBS die Szene mit dem Tisch aktiv, sind beide Tischenden ganz im Bild, und verdeckt nichts die Zähler?";
+        + "Bitte prüfen: Ist in OBS die Szene mit dem Tisch aktiv, sind die Zähler an beiden Tischenden frei zu sehen? Das Kamerabild unter „Spielstand und Zeitlupe“ zeigt, wo sie liegen müssen.";
     }
 
     async function loadScore() {
@@ -439,6 +447,8 @@
           el.className = on ? "secondary" : "success";
         };
         showCameraWarning(s.missing);
+        if (s.missing.length && !wasMissing && !previewOpen) togglePreview(true, true);
+        wasMissing = s.missing.length > 0;
         button("scoreToggle", s.enabled, "Spielstand");
         button("replayToggle", s.replay, "Zeitlupe nach Toren");
         const goals = s.goals.map(g => g ?? "–").join(" : ");
@@ -457,7 +467,46 @@
       }
     }
 
+    // Von selbst geoeffnet schliesst sich das Bild wieder, sobald der Tisch passt.
+    let previewOpen = false, previewAuto = false, previewGood = 0, wasMissing = false;
+
+    function togglePreview(open = !previewOpen, auto = false) {
+      previewOpen = open;
+      previewAuto = auto;
+      previewGood = 0;
+      document.getElementById("previewBox").style.display = open ? "block" : "none";
+      document.getElementById("previewToggle").textContent = open ? "Kamerabild schließen" : "Kamerabild prüfen";
+      if (open) loadPreview();
+    }
+
+    async function loadPreview() {
+      if (!previewOpen) return;
+      const image = document.getElementById("previewImage");
+      const text = document.getElementById("previewText");
+      try {
+        const p = await (await postScore("preview")).json();
+        image.style.display = p.image ? "block" : "none";
+        if (p.image) image.src = p.image;
+        const show = v => v ?? "?";
+        previewGood = p.image && !p.goals.includes(null) ? previewGood + 1 : 0;
+        if (previewAuto && previewGood >= 4) return togglePreview(false);
+        text.textContent = p.error ? `Problem: ${p.error}`
+          : !p.image ? (scoreStatus.enabled ? "Warte auf das Bild aus OBS…" : "Bitte zuerst den Spielstand einschalten.")
+          : (p.goals.includes(null) ? "✗ Bitte Tisch verschieben, bis beide Rahmen grün sind" : "✓ Der Tisch steht richtig")
+            + ` · Abgelesen: Tore ${p.goals.map(show).join(" : ")}, Sätze ${p.sets.map(show).join(" : ")}`;
+      } catch (err) {
+        text.textContent = "Kamerabild konnte nicht geladen werden";
+      }
+    }
+
     async function toggleScore(key) {
+      if (key === "enabled") {
+        const on = !scoreStatus.enabled;
+        await postScore("settings", { enabled: on });
+        await loadScore();
+        togglePreview(on, true);
+        return;
+      }
       await postScore("settings", { [key]: !scoreStatus[key] });
       await loadScore();
     }
@@ -706,6 +755,7 @@
     setInterval(loadLiveCandidates, 3000);
     setInterval(loadStatus, 3000);
     setInterval(loadScore, 1500);
+    setInterval(loadPreview, 1500);
     setInterval(loadTournaments, 60000);
   </script>
 </body>

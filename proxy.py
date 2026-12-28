@@ -1172,6 +1172,12 @@ def score_replay():
     return jsonify({"ok": live_score.replay()})
 
 
+@app.route("/score/preview", methods=["POST"])
+def score_preview():
+    # POST, damit fremde Webseiten das Kamerabild nicht abrufen koennen
+    return jsonify(live_score.preview())
+
+
 @app.route("/score/setup_replay", methods=["POST"])
 def score_setup_replay():
     try:

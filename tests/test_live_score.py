@@ -200,6 +200,15 @@ class LiveScoreTest(unittest.TestCase):
         self.assertEqual(shown, [("a", True), ("b", False)])
         self.assertEqual(cut.call_args.args[-1], "a")   # die offene Datei wird nicht ueberschrieben
 
+    def test_preview_shows_picture_and_reading(self):
+        self.assertIsNone(self.score.preview()["image"])
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        self.score.settings["enabled"] = True
+        self.score.picture = frame, scoreboard.read(frame)
+        shown = self.score.preview()
+        self.assertTrue(shown["image"].startswith("data:image/jpeg;base64,"))
+        self.assertEqual(shown["goals"], (None, None))
+
     def test_only_own_recordings_are_deleted_after_the_match(self):
         self.replays((0, 1), (0, 1), (0, 1))
         other = Path(self.folder.name) / "Urlaub.mp4"

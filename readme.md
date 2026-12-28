@@ -179,6 +179,7 @@ Features:
 - Show or hide the player info
 - Turn live score and slow-motion replay on or off, correct sets by hand
 - Warning when the counters cannot be found in the camera picture
+- Camera picture with frames that shows whether the table stands in the right place
 
 Use case:
 

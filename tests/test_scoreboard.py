@@ -1,4 +1,4 @@
-"""Zaehlerbilder aus zwei Streams mit unterschiedlicher Kameraposition.
+"""Zaehlerbilder aus drei Aufbauten mit unterschiedlicher Tischposition.
 
 Die Bilder enthalten oben den hinteren und darunter den vorderen Streifen des Kamerabilds.
 """
@@ -20,13 +20,14 @@ EXPECTED = {
     "w1_1341": (3, 4, 1, 1), "w2_0044": (0, 0, 0, 0), "w2_0144": (2, 1, 0, 0),
     "w2_0204": (3, 1, 0, 0), "w2_0269": (4, 2, 0, 0), "w2_0384": (0, 2, 1, 0),
     "w2_0769": (2, 4, 1, 0), "w2_0784": (0, 0, 1, 1), "w2_1039": (3, 3, 1, 1),
-    "w2_1239": (4, 5, 1, 1),
+    "w2_1239": (4, 5, 1, 1), "w3_0000": (0, 0, 1, 0),
 }
 
 
 # Spielfeldecken im Bild und in cm: damit laesst sich ein verdrehter Tisch nachstellen.
 CORNERS = {"w1": [(690, 165), (1160, 165), (1235, 745), (585, 745)],
-           "w2": [(735, 168), (1200, 170), (1272, 740), (618, 740)]}
+           "w2": [(735, 168), (1200, 170), (1272, 740), (618, 740)],
+           "w3": [(690, 216), (1166, 218), (1212, 850), (564, 842)]}
 FIELD = [(0, 0), (68, 0), (68, 115), (0, 115)]
 
 
@@ -34,8 +35,9 @@ def frame(name):
     """Setzt die beiden gespeicherten Streifen wieder an ihre Stelle im Kamerabild."""
     strips = cv2.imread(str(Path(__file__).parent / "zaehler" / f"{name}.jpg"))
     image = np.zeros((1080, 1920, 3), np.uint8)
-    image[0:120, 380:1540] = strips[:120]
-    image[780:950, 380:1540] = strips[120:]
+    far = 150 if len(strips) == 450 else 120   # w3 steht naeher an der Kamera
+    image[0:far, 380:1540] = strips[:far]
+    image[780:780 + len(strips) - far, 380:1540] = strips[far:]
     return image
 
 

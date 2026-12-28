@@ -15,8 +15,8 @@ from collections import namedtuple
 import cv2
 import numpy as np
 
-NEAR = (380, 780, 1160, 170)   # x, y, Breite, Hoehe des vorderen Suchbereichs
-FAR = (480, 0, 960, 120)       # hinterer Suchbereich
+NEAR = (380, 780, 1160, 300)   # x, y, Breite, Hoehe des vorderen Suchbereichs
+FAR = (480, 0, 960, 150)       # hinterer Suchbereich
 MAX_SLOPE = 0.16               # groesste Schraeglage, rund 9 Grad
 
 
@@ -113,7 +113,7 @@ def read_near(near):
 def near_goals(near, ax, ay):
     """Sieben Bloecke mit einer Luecke: Tore sind die Bloecke rechts davon."""
     x0, y = int(ax + 260), int(ay + 2)
-    dark = near[max(0, y - 3):y + 5, x0:x0 + 208].max(2).mean(0) < 95
+    dark = near[max(0, y - 3):y + 5, x0:x0 + 208].max(2).mean(0) < 75
     runs, start = [], None
     for i, d in enumerate([*dark, False]):
         if d and start is None:
@@ -124,7 +124,8 @@ def near_goals(near, ax, ay):
     width, end = max(runs, default=(0, 0))
     if not 24 <= width <= 52:
         return None
-    value = (197 - end) / 20.8
+    # Bei 0 Toren reicht die Luecke bis zum Ende der Schiene, das je nach Licht auch dunkel ist.
+    value = (197 - min(end, 199)) / 20.8
     goals = int(round(value))
     return goals if 0 <= goals <= 7 and abs(value - goals) < 0.38 else None
 
@@ -280,6 +281,15 @@ class Match:
 
 
 Reading = namedtuple("Reading", "goals sets")
+
+
+def preview(frame, reading):
+    """Verkleinertes JPEG mit den Suchbereichen: gruen, wenn dort der Torzaehler gelesen wurde, sonst rot."""
+    small = cv2.resize(frame, (960, 540), interpolation=cv2.INTER_AREA)
+    for (x, y, width, height), goals in ((FAR, reading.goals[0]), (NEAR, reading.goals[1])):
+        color = (60, 60, 230) if goals is None else (70, 200, 70)
+        cv2.rectangle(small, (x // 2, max(2, y // 2)), ((x + width) // 2, min(537, (y + height) // 2)), color, 3)
+    return cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
 
 
 def read(frame):
